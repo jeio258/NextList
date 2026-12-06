@@ -19,11 +19,6 @@
   ],
   "homepage": "https://nextlist.org/",
   "scripts": {
-    "crowdin:upload": "crowdin upload sources --auto-update",
-    "crowdin:download": "crowdin download --verbose",
-    "crowdin": "npm run crowdin:upload && npm run crowdin:download",
-    "i18n:build": "npm run crowdin && node ./scripts/i18n.mjs",
-    "i18n:release": "npm run crowdin:download && node ./scripts/i18n.mjs",
     "start": "node dist/api/[...route].js",
     "dev": "vite --port 3000 --host 0.0.0.0",
     "build": "vite build && npm run build:edge",
@@ -48,7 +43,6 @@
   },
   "license": "AGPL-3.0",
   "devDependencies": {
-    "@crowdin/cli": "^4.14.3",
     "@rolldown/binding-linux-x64-gnu": "1.2.2",
     "@rolldown/binding-linux-x64-musl": "1.2.2",
     "@types/bencode": "^2.0.4",
