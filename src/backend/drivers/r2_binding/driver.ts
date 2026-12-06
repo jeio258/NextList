@@ -112,9 +112,25 @@ export class R2BindingDriver implements StorageDriver {
     const bucket = this.bucket()
     const key = this.key(physicalPath)
     const head = await bucket.head(key)
-    if (!head) throw Error("object not found")
-    const name = key.split("/").pop() || key
-    return this.toItem(name, head.size || 0, head.uploaded)
+    if (head) {
+      const name = key.split("/").pop() || key
+      return this.toItem(name, head.size || 0, head.uploaded)
+    }
+    // R2 没有真实目录：对象不存在但前缀下有内容时，它就是一个目录。
+    // 之前这里直接抛 "object not found"，导致刷新目录页（前端会重新 /fs/get）报错。
+    const prefix = key ? `${key}/` : ""
+    const listed = await bucket.list({ prefix, limit: 1 })
+    if ((listed.objects || []).length > 0 || (listed.delimitedPrefixes || []).length > 0) {
+      return {
+        name: key.split("/").pop() || "/",
+        size: 0,
+        is_dir: true,
+        modified: new Date(0).toISOString(),
+        sign: "",
+        type: 1,
+      }
+    }
+    throw Error("object not found")
   }
 
   /** 直接回给客户端（raw.ts 会原样返回该 Response），支持 Range */
