@@ -101,7 +101,7 @@ const AddOrEdit = () => {
     return r.post(`/admin/storage/${id ? "update" : "create"}`, storage)
   })
   const alert = createMemo(() => {
-    const i = drivers()[storage.driver]?.config.alert
+    const i = drivers()[storage.driver]?.config?.alert
     console.log(i)
     if (i) {
       return i.split("|")[0]

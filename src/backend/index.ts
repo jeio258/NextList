@@ -107,7 +107,10 @@ app.all("*", async (c) => {
       return res
     }
     // SPA fallback: return index.html for non-asset routes (e.g. /login, /manage)
-    const indexReq = new Request(`${url.origin}/index.html`, c.req.raw)
+    // 不能取 /index.html：Cloudflare Assets 会把 *.html 301 到无后缀路径，
+    // 我们把这个 301 原样返回给浏览器，就表现为"访问任何深层路径都被跳回首页"。
+    // 统一从 "/" 取模板（Assets 对 "/" 直接 200 返回 index.html，不重定向）。
+    const indexReq = new Request(new URL("/", url).toString(), c.req.raw)
     return serveIndexFromResponse(c, await env.ASSETS.fetch(indexReq))
   }
   // EdgeOne 等 ASSETS 缺席的环境：直接返回构建期内联的 SPA 壳，

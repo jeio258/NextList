@@ -1718,7 +1718,8 @@
     "YandexDisk": "YandexDisk",
     "cloudflare_imgbed": "Cloudflare imgbed",
     "BaiduNetdisk": "BaiduNetdisk",
-    "115Open": "115Open"
+    "115Open": "115Open",
+    "R2Binding": "R2 bucket (binding)"
   },
   "BaiduNetdisk": {
     "access_token": "Access Token",

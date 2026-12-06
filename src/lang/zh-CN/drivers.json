@@ -1715,7 +1715,8 @@
     "YandexDisk": "Yandex Disk",
     "cloudflare_imgbed": "Cloudflare 图床",
     "BaiduNetdisk": "百度网盘",
-    "115Open": "115 Open"
+    "115Open": "115 Open",
+    "R2Binding": "R2 存储桶（绑定）"
   },
   "BaiduNetdisk": {
     "access_token": "访问令牌",

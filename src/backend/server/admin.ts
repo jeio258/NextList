@@ -313,6 +313,7 @@ adminRouter.get("/driver/names", (c) => {
       "Doubao",
       // Object storage (S3-compatible)
       "S3",
+      "R2Binding",
       "Doge",
     ],
   })

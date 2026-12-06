@@ -1,6 +1,17 @@
 // 管理界面表单：绑定式 R2（与 S3 驱动的区别是不用 endpoint/AK/SK）
 export const r2BindingDriverConfig = {
   name: "R2Binding",
+  config: {
+    name: "R2Binding",
+    local_sort: true,
+    only_local: false,
+    only_proxy: true,
+    no_cache: false,
+    no_upload: false,
+    default_root: "",
+    check_status: true,
+    alert: "",
+  },
   default_mount_path: "/r2",
   common: [
     {
