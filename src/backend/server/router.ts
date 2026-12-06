@@ -62,7 +62,7 @@ export function setupRouter(app: Hono) {
     c.json({
       ok: true,
       name: "NextList",
-      version: "alpha0.1.2",
+      version: "alpha0.2.0",
       environment: (c.env as any)?.ENVIRONMENT || "development",
     }),
   )
@@ -73,7 +73,7 @@ export function setupRouter(app: Hono) {
     const payload: Record<string, any> = {
       ok: false,
       name: "NextList",
-      version: "alpha0.1.2",
+      version: "alpha0.2.0",
     }
     try {
       const db = await getDb(c.env)

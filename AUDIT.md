@@ -203,3 +203,36 @@ Cloudflare Assets 在 Worker 之前直出 `index.html`，服务端注入从未�
 | `plugins_src/oplist-plugin-live2d/README.md` | 示例插件说明 |
 
 已删除：`PROGRESS.md`（内容已被 README + AUDIT 覆盖，且长期与代码脱节）、`.github/ISSUE_TEMPLATE/do-not-submit-any-issue-here.md`（指向上游仓库的占位模板）。
+
+
+---
+
+## 七、当前状态（本文件更新时的仓库实况）
+
+### 运行时与绑定
+
+| 项 | 现状 |
+| --- | --- |
+| 部署目标 | Cloudflare Workers（`wrangler.toml`）；Vercel / EdgeOne / Lambda 入口保留但非当前运行路径 |
+| 持久化 | **纯 D1**：主配置（`nl_meta` + 6 张实体表）、小键（`nl_kv`）、文件操作日志（`nl_oplogs`） |
+| KV | 未绑定；代码在无 KV 时自动落 D1（`internal/model/kv.ts`），不再需要 KV |
+| R2 | 绑定式驱动 `R2Binding`（`env.FILE_STORE`），下载由 Worker 直出（支持 Range） |
+| 密钥 | `JWT_SECRET`（secret，≥32 位）；`ADMIN_PASSWORD` 明文变量已移除 |
+| 静态资产 | `[assets] run_worker_first = ["/", "/index.html", "/*.html"]`，HTML 走 Worker 以便注入自定义头部/脚本 |
+
+### 代码现状要点
+
+- 读路径：`getDb()` 请求级 rev 记忆（`AsyncLocalStorage`）+ 模块级快照；settings 走内存索引（`getSettingsView()`）。
+- 存储层：挂载点根目录在 `op/storage.getItem()` 统一按目录返回，无目录对象的驱动（R2/S3/Azure/USS）不再抛 `object not found`。
+- 探测：`op/health` TTL 60s + 并发 4 + `scheduleStorageHealthCheck` 异步回填。
+- 日志：`oplog` 落 D1（`nl_oplogs`），SQL 分页 + 聚合统计；`pkg/audit` 只记录认证事件。
+- 上传：`/fs/multipart/*`（会话 Map、单片 8MB 上限 25MB、并发 3 的浏览器分片器）。
+- 公共接口：`/api/public/bootstrap`（settings + guest + install 状态）；`/api/public/settings` 白名单 31 键。
+- i18n：`scripts/check-i18n.mts` 为卡口，当前 0 缺失。
+- 驱动：`/admin/driver/list` 只返回 `{name,label}`，表单走 `/admin/driver/info`；中文名集中在各驱动 `meta.ts` 的 `label`。
+
+### 本文档历史章节的定位
+
+第一～六章保留的是重构过程的记录（含已删除文件的清单与当时的判断），**不代表当前代码**：
+`pkg/cron.ts`、`pkg/sign.ts`、`internal/model/audit.ts`、`PROGRESS.md` 等都已在过程中删除；
+Stage 2–6 中的 #11–#15 已落地，其余（如安装页渲染导入日志）仍为待办。

@@ -15,7 +15,7 @@ export const defaultDb = {
     // Group 1: SITE (https://doc.oplist.org/configuration/site)
     {
       key: "version",
-      value: "alpha0.1.2",
+      value: "alpha0.2.0",
       type: "string",
       help: "Application Version",
       group: 1,

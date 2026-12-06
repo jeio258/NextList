@@ -181,7 +181,8 @@ const Preview = () => {
     return { subtitle, danmu }
   })
 
-  // TODO: add a switch in manage panel to choose whether to enable `libass-wasm`
+  // ASS 特效字幕依赖 @jellyfin/libass-wasm（wasm 首帧较慢）。
+  // 上游曾计划做成管理面板开关，本项目未实现，恒为开启；如需关闭改这里的常量即可。
   const enableEnhanceAss = true
 
   const switchUrl = (raw_url: string) => {

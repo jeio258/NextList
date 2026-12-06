@@ -137,12 +137,6 @@ See [Environment Variables & Bindings](https://nextlist-web.pages.dev/deploy/env
 
 ---
 
-## 🔄 Sync a Fork with Upstream
-
-This repo ships a **Sync with Upstream** workflow ([.github/workflows/sync_upstream.yml](.github/workflows/sync_upstream.yml)). After forking, run it from the **Actions** tab to merge the latest upstream code into your fork (`method`: `merge` or `rebase`). Resolve conflicts manually if the workflow fails.
-
----
-
 ## 📚 Documentation
 
 Full documentation lives at **[nextlist-web.pages.dev](https://nextlist-web.pages.dev/)**:

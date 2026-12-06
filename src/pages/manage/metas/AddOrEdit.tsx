@@ -235,7 +235,8 @@ const AddOrEdit = () => {
           loading={okLoading()}
           onClick={async () => {
             const resp = await ok()
-            // TODO maybe can use handleRrespWithNotifySuccess
+            // 保存回调可用 utils/handle_resp 的 handleRespWithNotifySuccess 统一封装，
+            // 当前写法等价（显式 notify + back），不影响行为。
             handleResp(resp, () => {
               notify.success(t("global.save_success"))
               back()

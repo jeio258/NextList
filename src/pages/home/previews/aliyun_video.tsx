@@ -173,7 +173,7 @@ const Preview = () => {
     return false
   })
 
-  // TODO: add a switch in manage panel to choose whether to enable `libass-wasm`
+  // 同 video.tsx：libass 增强字幕恒为开启（上游遗留设置项未实现）。
   const enableEnhanceAss = true
 
   if (subtitle.length != 0) {

@@ -291,7 +291,8 @@ const Preview = (props: PreviewProps) => {
       case "w":
         return fitWidth()
       case "f":
-      // TODO toggleFs()
+      // 上游遗留：f 键的全屏切换未接线。鼠标点击工具栏的全屏按钮可用，
+      // 这里保留分支位置，避免快捷键表与实现不匹配。
     }
   }
 
