@@ -18,7 +18,7 @@
 import type { Hono } from "hono"
 import { getDb, saveDb, defaultDb } from "../internal/model/db"
 import { checkAllStorages } from "../internal/op/health"
-import { setUserPassword } from "../pkg/password"
+import { applyImportedPassword, setUserPassword } from "../pkg/password"
 import {
   assembleExport,
   encryptPayload,
@@ -37,9 +37,94 @@ import {
   type BackupPayload,
 } from "../compat/openlist"
 
-interface LogEntry {
-  type: "success" | "error" | "info"
+export type LogType = "success" | "error" | "info"
+
+export type LogParams = Record<string, string | number>
+
+export type LogCode =
+  | "setting_applied"
+  | "setting_created"
+  | "setting_failed"
+  | "settings_applied"
+  | "no_settings"
+  | "user_created"
+  | "user_updated"
+  | "user_skipped"
+  | "user_failed"
+  | "no_users"
+  | "no_importable_users"
+  | "storage_imported"
+  | "unsupported_driver"
+  | "storage_updated"
+  | "storage_skipped"
+  | "storage_invalid"
+  | "storage_failed"
+  | "no_storages"
+  | "meta_created"
+  | "meta_updated"
+  | "meta_skipped"
+  | "meta_invalid"
+  | "meta_failed"
+  | "no_metas"
+  | "share_created"
+  | "share_skipped"
+  | "share_failed"
+  | "shares_not_importable"
+  | "done"
+
+export interface LogEntry {
+  type: LogType
   msg: string
+  code: LogCode
+  params: LogParams
+}
+
+/**
+ * English text used for the `msg` fallback field. The frontend renders
+ * `backup.log.<code>` from the active locale and only falls back to `msg`
+ * when that key is missing. Keep the `msg` field for API compatibility.
+ */
+const LOG_TEMPLATES: Record<LogCode, (p: LogParams) => string> = {
+  setting_applied: (p) => `setting [${p.key}] applied`,
+  setting_created: (p) => `setting [${p.key}] created`,
+  setting_failed: (p) => `setting [${p.key}] failed: ${p.error}`,
+  settings_applied: (p) => `${p.count} setting(s) applied`,
+  no_settings: () => "no settings in backup",
+  user_created: (p) =>
+    `user [${p.username}] created (password hash preserved)`,
+  user_updated: (p) => `user [${p.username}] updated`,
+  user_skipped: (p) => `user [${p.username}] exists, skipped`,
+  user_failed: (p) => `user [${p.username}] failed: ${p.error}`,
+  no_users: () => "no users in backup",
+  no_importable_users: () => "no importable users in backup",
+  storage_imported: (p) => `storage [${p.path}] (${p.driver}) imported`,
+  unsupported_driver: (p) =>
+    `storage [${p.path}] (${p.driver}) imported as disabled — driver unsupported by NextList`,
+  storage_updated: (p) => `storage [${p.path}] updated`,
+  storage_skipped: (p) => `storage [${p.path}] exists, skipped`,
+  storage_invalid: (p) => `storage [${p.path}] invalid, skipped`,
+  storage_failed: (p) => `storage [${p.path}] failed: ${p.error}`,
+  no_storages: () => "no storages in backup",
+  meta_created: (p) => `meta [${p.path}] created`,
+  meta_updated: (p) => `meta [${p.path}] updated`,
+  meta_skipped: (p) => `meta [${p.path}] exists, skipped`,
+  meta_invalid: (p) => `meta [${p.path}] invalid, skipped`,
+  meta_failed: (p) => `meta [${p.path}] failed: ${p.error}`,
+  no_metas: () => "no metas in backup",
+  share_created: (p) => `share [${p.id}] created`,
+  share_skipped: (p) => `share [${p.id}] exists or invalid, skipped`,
+  share_failed: (p) => `share [${p.id}] failed: ${p.error}`,
+  shares_not_importable: (p) =>
+    `${p.count} share(s) present but not importable from OpenList format — skipped`,
+  done: () => "done",
+}
+
+export function makeLogEntry(
+  type: LogType,
+  code: LogCode,
+  params: LogParams = {},
+): LogEntry {
+  return { type, msg: LOG_TEMPLATES[code](params), code, params }
 }
 
 /**
@@ -132,8 +217,8 @@ export function registerCompatRoutes(adminRouter: Hono) {
     }
 
     const log: LogEntry[] = []
-    const push = (type: LogEntry["type"], msg: string) =>
-      log.push({ type, msg })
+    const push = (type: LogType, code: LogCode, params: LogParams = {}) =>
+      log.push(makeLogEntry(type, code, params))
     const counts = {
       settings: 0,
       users: 0,
@@ -176,18 +261,21 @@ export function registerCompatRoutes(adminRouter: Hono) {
               db.settings[idx].value = item.value
             }
             counts.settings++
-            push("success", `setting [${item.key}] applied`)
+            push("success", "setting_applied", { key: item.key })
           } else {
             db.settings.push(item)
             counts.settings++
-            push("success", `setting [${item.key}] created`)
+            push("success", "setting_created", { key: item.key })
           }
         } catch (e: any) {
           counts.failed++
-          push("error", `setting [${item.key}] failed: ${e.message}`)
+          push("error", "setting_failed", {
+            key: item.key,
+            error: e.message,
+          })
         }
       }
-      if (!settings.length) push("info", "no settings in backup")
+      if (!settings.length) push("info", "no_settings")
 
       // ---------------------------------------------------------------
       // 2. users — general users only; passwords are never portable so a
@@ -217,31 +305,34 @@ export function registerCompatRoutes(adminRouter: Hono) {
               allow_ldap: !!u.allow_ldap,
               pwd_update_at: new Date().toISOString(),
             }
-            // 导入时重置为带盐双层哈希（默认密码 123456，需改密）
-            await setUserPassword(pu, u.password || "123456")
+            // 备份里的 password 已是哈希：原样保留（含 salt），
+            // 不能再次哈希，否则导入用户将永远无法用原密码登录。
+            if (!applyImportedPassword(pu, u)) {
+              await setUserPassword(pu, "123456")
+            }
             db.users.push(pu)
             counts.users++
-            push(
-              "success",
-              `user [${u.username}] created (password reset required)`,
-            )
+            push("success", "user_created", { username: u.username })
           } else if (override) {
             exists.base_path = u.base_path || exists.base_path
             exists.permission = u.permission ?? exists.permission
             exists.disabled = !!u.disabled
             exists.sso_id = u.sso_id || exists.sso_id
             counts.users++
-            push("success", `user [${u.username}] updated`)
+            push("success", "user_updated", { username: u.username })
           } else {
             counts.skipped++
-            push("info", `user [${u.username}] exists, skipped`)
+            push("info", "user_skipped", { username: u.username })
           }
         } catch (e: any) {
           counts.failed++
-          push("error", `user [${u.username}] failed: ${e.message}`)
+          push("error", "user_failed", {
+            username: u.username,
+            error: e.message,
+          })
         }
       }
-      if (!users.length) push("info", "no importable users in backup")
+      if (!users.length) push("info", "no_importable_users")
 
       // ---------------------------------------------------------------
       // 3. storages — driver name + addition field normalization, mount
@@ -253,10 +344,9 @@ export function registerCompatRoutes(adminRouter: Hono) {
         const mountPath = normMountPath(st.mount_path || "")
         if (!mountPath || mountPath === "/" || !st.driver) {
           counts.failed++
-          push(
-            "error",
-            `storage [${mountPath || st.mount_path}] invalid, skipped`,
-          )
+          push("error", "storage_invalid", {
+            path: mountPath || st.mount_path,
+          })
           continue
         }
         try {
@@ -277,10 +367,8 @@ export function registerCompatRoutes(adminRouter: Hono) {
             counts.storages++
             push(
               supported ? "success" : "info",
-              `storage [${mountPath}] (${st.driver}) imported` +
-                (supported
-                  ? ""
-                  : " as disabled — driver unsupported by NextList"),
+              supported ? "storage_imported" : "unsupported_driver",
+              { path: mountPath, driver: st.driver },
             )
           } else if (override) {
             db.storages[db.storages.indexOf(existing)] = {
@@ -291,17 +379,20 @@ export function registerCompatRoutes(adminRouter: Hono) {
               modified: new Date().toISOString(),
             }
             counts.storages++
-            push("success", `storage [${mountPath}] updated`)
+            push("success", "storage_updated", { path: mountPath })
           } else {
             counts.skipped++
-            push("info", `storage [${mountPath}] exists, skipped`)
+            push("info", "storage_skipped", { path: mountPath })
           }
         } catch (e: any) {
           counts.failed++
-          push("error", `storage [${mountPath}] failed: ${e.message}`)
+          push("error", "storage_failed", {
+            path: mountPath,
+            error: e.message,
+          })
         }
       }
-      if (!storages.length) push("info", "no storages in backup")
+      if (!storages.length) push("info", "no_storages")
 
       // ---------------------------------------------------------------
       // 4. metas — field names are identical on both sides.
@@ -314,7 +405,7 @@ export function registerCompatRoutes(adminRouter: Hono) {
           const path = normPath(m.path || "")
           if (!path || path === "/") {
             counts.failed++
-            push("error", `meta [${m.path}] invalid, skipped`)
+            push("error", "meta_invalid", { path: m.path })
             continue
           }
           const exists = db.metas.find((x: any) => normPath(x.path) === path)
@@ -324,7 +415,7 @@ export function registerCompatRoutes(adminRouter: Hono) {
               : 1
             db.metas.push({ ...m, id, path })
             counts.metas++
-            push("success", `meta [${path}] created`)
+            push("success", "meta_created", { path })
           } else if (override) {
             db.metas[db.metas.indexOf(exists)] = {
               ...exists,
@@ -333,17 +424,17 @@ export function registerCompatRoutes(adminRouter: Hono) {
               path: exists.path,
             }
             counts.metas++
-            push("success", `meta [${path}] updated`)
+            push("success", "meta_updated", { path })
           } else {
             counts.skipped++
-            push("info", `meta [${path}] exists, skipped`)
+            push("info", "meta_skipped", { path })
           }
         } catch (e: any) {
           counts.failed++
-          push("error", `meta [${m.path}] failed: ${e.message}`)
+          push("error", "meta_failed", { path: m.path, error: e.message })
         }
       }
-      if (!metas.length) push("info", "no metas in backup")
+      if (!metas.length) push("info", "no_metas")
 
       // ---------------------------------------------------------------
       // 5. shares — NextList-specific; only raw nextlist-format files
@@ -356,22 +447,19 @@ export function registerCompatRoutes(adminRouter: Hono) {
           try {
             if (!s?.id || db.shares.find((x: any) => x.id === s.id)) {
               counts.skipped++
-              push("info", `share [${s?.id}] exists or invalid, skipped`)
+              push("info", "share_skipped", { id: s?.id })
               continue
             }
             db.shares.push(s)
             counts.shares++
-            push("success", `share [${s.id}] created`)
+            push("success", "share_created", { id: s.id })
           } catch (e: any) {
             counts.failed++
-            push("error", `share [${s?.id}] failed: ${e.message}`)
+            push("error", "share_failed", { id: s?.id, error: e.message })
           }
         }
       } else if (shares.length) {
-        push(
-          "info",
-          `${shares.length} share(s) present but not importable from OpenList format — skipped`,
-        )
+        push("info", "shares_not_importable", { count: shares.length })
       }
 
       await saveDb(db, c.env)

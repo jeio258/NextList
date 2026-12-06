@@ -19,6 +19,14 @@ import { getDb } from "../internal/model/db"
 import { logOp } from "../internal/model/oplog"
 import { getUserFromContext } from "./middlewares"
 import { normPath } from "../compat/openlist"
+import {
+  MAX_CHUNK_SIZE,
+  MultipartError,
+  completeMultipartUpload,
+  getMultipartStatus,
+  initMultipartUpload,
+  putMultipartChunk,
+} from "../internal/upload/multipart"
 
 export const fsRouter = new Hono()
 
@@ -733,4 +741,109 @@ fsRouter.post("/add_offline_download", async (c) => {
       "Offline download task received (Note: background processing limited in Serverless mode)",
     data: null,
   })
+})
+
+function multipartErrorBody(e: any) {
+  const status = e instanceof MultipartError ? e.status : 500
+  return { code: status, message: e?.message || String(e), data: null }
+}
+
+function decodeHeaderPath(value: string | undefined): string | undefined {
+  if (!value) return undefined
+  try {
+    return decodeURIComponent(value)
+  } catch {
+    return value
+  }
+}
+
+// POST /fs/multipart/init — 建立（或复用）分片上传会话
+fsRouter.post("/multipart/init", async (c) => {
+  try {
+    const body = await c.req.json().catch(() => ({}) as any)
+    const user = await getUserFromContext(c).catch(() => null)
+    const reqPath =
+      String(body.path || "") ||
+      decodeHeaderPath(c.req.header("File-Path")) ||
+      ""
+    const data = await initMultipartUpload({
+      user,
+      path: reqPath,
+      size: Number(body.size),
+      chunkSize:
+        body.chunk_size === undefined ? undefined : Number(body.chunk_size),
+      fileName: body.file_name,
+      overwrite: body.overwrite === undefined ? true : Boolean(body.overwrite),
+    })
+    return c.json({ code: 200, message: "success", data })
+  } catch (e: any) {
+    const resp = multipartErrorBody(e)
+    return c.json(resp, resp.code as any)
+  }
+})
+
+// PUT /fs/multipart/chunk?upload_id=&index= — 上传单个分片
+fsRouter.put("/multipart/chunk", async (c) => {
+  try {
+    const user = await getUserFromContext(c).catch(() => null)
+    const uploadId = c.req.query("upload_id") || ""
+    const declaredLength = Number(c.req.header("content-length"))
+    if (Number.isFinite(declaredLength) && declaredLength > MAX_CHUNK_SIZE)
+      return c.json(
+        {
+          code: 413,
+          message: `chunk exceeds limit (${MAX_CHUNK_SIZE} bytes)`,
+          data: null,
+        },
+        413,
+      )
+    const data = new Uint8Array(await c.req.arrayBuffer())
+    const view = await putMultipartChunk({
+      user,
+      uploadId,
+      index: Number(c.req.query("index")),
+      data,
+      pathHint: decodeHeaderPath(c.req.header("File-Path")),
+    })
+    return c.json({ code: 200, message: "success", data: view })
+  } catch (e: any) {
+    const resp = multipartErrorBody(e)
+    return c.json(resp, resp.code as any)
+  }
+})
+
+// GET /fs/multipart/status?upload_id= — 已收分片列表（断点续传）
+fsRouter.get("/multipart/status", async (c) => {
+  try {
+    const user = await getUserFromContext(c).catch(() => null)
+    const data = await getMultipartStatus({
+      user,
+      uploadId: c.req.query("upload_id") || "",
+    })
+    return c.json({ code: 200, message: "success", data })
+  } catch (e: any) {
+    const resp = multipartErrorBody(e)
+    return c.json(resp, resp.code as any)
+  }
+})
+
+// POST /fs/multipart/complete — 合并 / 完成原生 multipart 上传
+fsRouter.post("/multipart/complete", async (c) => {
+  const startedAt = Date.now()
+  try {
+    const body = await c.req.json().catch(() => ({}) as any)
+    const user = await getUserFromContext(c).catch(() => null)
+    const data = await completeMultipartUpload({
+      user,
+      uploadId: String(body.upload_id || c.req.query("upload_id") || ""),
+    })
+    void recordFileOp(c, "upload", [data.path], {
+      details: { size: data.size, multipart: data.upload_id, mode: data.mode },
+      startedAt,
+    })
+    return c.json({ code: 200, message: "success", data })
+  } catch (e: any) {
+    const resp = multipartErrorBody(e)
+    return c.json(resp, resp.code as any)
+  }
 })

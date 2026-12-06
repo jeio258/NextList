@@ -111,13 +111,31 @@ const Install = () => {
     setBackupFile(files && files.length > 0 ? files[0] : null)
   }
 
+  // 浏览器/密码管理器自动填充时不会触发 onInput，state 会停在旧值：
+  // 提交前一律以输入框里的实际值为准，否则"明明填了 8 位以上"也会被判定为空/过短。
+  let pwdEl: HTMLInputElement | undefined
+  let pwd2El: HTMLInputElement | undefined
+  let backupPwdEl: HTMLInputElement | undefined
+  const domValue = (name: string) =>
+    document.querySelector<HTMLInputElement>(`input[name="${name}"]`)?.value
+  const readFields = () => {
+    const p1 = pwdEl?.value ?? domValue("admin_password") ?? pwd()
+    const p2 = pwd2El?.value ?? domValue("confirm_password") ?? pwd2()
+    const bp = backupPwdEl?.value ?? domValue("backup_password") ?? backupPwd()
+    if (p1 !== pwd()) setPwd(p1)
+    if (p2 !== pwd2()) setPwd2(p2)
+    if (bp !== backupPwd()) setBackupPwd(bp)
+    return { p1, p2, bp }
+  }
+
   const submit = async () => {
     if (submitting()) return
-    if (pwd().length < 8) {
+    const { p1: pwdValue, p2: pwd2Value } = readFields()
+    if (pwdValue.length < 8) {
       notify.warning(t("install.password_too_short"))
       return
     }
-    if (pwd() !== pwd2()) {
+    if (pwdValue !== pwd2Value) {
       notify.warning(t("install.password_mismatch"))
       return
     }
@@ -139,9 +157,10 @@ const Install = () => {
     const resp = (await r.post("/install/complete", {
       agree: true,
       mode: mode(),
-      password: pwd(),
+      password: pwdValue,
       backup,
-      backup_password: backupPwd(),
+      backup_password:
+        backupPwdEl?.value ?? domValue("backup_password") ?? backupPwd(),
     })) as Resp<{ counts?: DoneCounts }>
     handleRespWithoutAuthAndNotify(
       resp,
@@ -276,9 +295,12 @@ const Install = () => {
               </Button>
               <Input
                 type="password"
+                name="backup_password"
                 placeholder={t("install.backup_password_optional")}
                 value={backupPwd()}
+                ref={(el) => (backupPwdEl = el)}
                 onInput={(e) => setBackupPwd(e.currentTarget.value)}
+                onChange={(e) => setBackupPwd(e.currentTarget.value)}
               />
               <Text w="$full" fontSize="$xs" color="$neutral10">
                 {t("install.backup_note")}
@@ -290,7 +312,9 @@ const Install = () => {
               autocomplete="new-password"
               placeholder={t("install.admin_password")}
               value={pwd()}
+              ref={(el) => (pwdEl = el)}
               onInput={(e) => setPwd(e.currentTarget.value)}
+              onChange={(e) => setPwd(e.currentTarget.value)}
             />
             <Input
               type="password"
@@ -298,7 +322,9 @@ const Install = () => {
               autocomplete="new-password"
               placeholder={t("install.confirm_password")}
               value={pwd2()}
+              ref={(el) => (pwd2El = el)}
               onInput={(e) => setPwd2(e.currentTarget.value)}
+              onChange={(e) => setPwd2(e.currentTarget.value)}
               onKeyDown={(e) => {
                 if (e.key === "Enter") {
                   submit()

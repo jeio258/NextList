@@ -74,6 +74,7 @@ import {
   normalizeWeiyunAddition,
 } from "../../drivers/weiyun/driver"
 import { AzureBlobDriver } from "../../drivers/azure_blob/driver"
+import { R2BindingDriver } from "../../drivers/r2_binding/driver"
 
 // LocalDriver is not available in Cloudflare Workers (no fs module).
 // When running in Node.js container mode, import dynamically on first use.
@@ -769,6 +770,9 @@ export async function getDriver(
     await driver.init?.()
   } else if (normDriver === "openlist") {
     driver = new DriverOpenlist(parseAddition(storageConfig))
+    await driver.init?.()
+  } else if (normDriver === "r2binding" || normDriver === "r2bind") {
+    driver = new R2BindingDriver(parseAddition(storageConfig))
     await driver.init?.()
   } else if (
     normDriver === "s3" ||

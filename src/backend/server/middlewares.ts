@@ -2,6 +2,12 @@ import { Context } from "hono"
 import { verify } from "hono/jwt"
 import { checkAdminAuth } from "../pkg/utils"
 import { getDb } from "../internal/model/db"
+import {
+  kvGetJson,
+  kvGetText,
+  kvPutJson,
+  kvPutText,
+} from "../internal/model/kv"
 
 // 动态 JWT 密钥。优先使用环境变量 JWT_SECRET（生产配置推荐），
 // 否则从 KV 持久化一个随机密钥（首次生成后复用，重启不失效），
@@ -25,53 +31,11 @@ function generateRandomSecret(): string {
 }
 
 async function readKvSecret(env: any): Promise<string | null> {
-  try {
-    const { getKvBinding } = await import("../internal/model/db")
-    const kvInfo = await getKvBinding(env)
-    if (kvInfo.mode === "none" || !kvInfo.binding) return null
-    const { binding, mode } = kvInfo
-    let val: any = null
-    if (mode === "blob") {
-      val = await binding.get(JWT_SECRET_KV_KEY)
-    } else {
-      try {
-        val = await binding.get(JWT_SECRET_KV_KEY, "text")
-      } catch {
-        val = await binding.get(JWT_SECRET_KV_KEY)
-      }
-    }
-    if (val && typeof val.text === "function") {
-      val = await val.text()
-    }
-    return val ? String(val) : null
-  } catch (e) {
-    console.warn("[JWT] Failed to read secret from KV:", e)
-    return null
-  }
+  return kvGetText(JWT_SECRET_KV_KEY, env)
 }
 
 async function writeKvSecret(env: any, secret: string): Promise<boolean> {
-  try {
-    const { getKvBinding } = await import("../internal/model/db")
-    const kvInfo = await getKvBinding(env)
-    if (kvInfo.mode === "none" || !kvInfo.binding) return false
-    const { binding, mode } = kvInfo
-    if (mode === "blob") {
-      if (typeof binding.set === "function")
-        await binding.set(JWT_SECRET_KV_KEY, secret)
-      else if (typeof binding.put === "function")
-        await binding.put(JWT_SECRET_KV_KEY, secret)
-    } else {
-      if (typeof binding.put === "function")
-        await binding.put(JWT_SECRET_KV_KEY, secret)
-      else if (typeof binding.set === "function")
-        await binding.set(JWT_SECRET_KV_KEY, secret)
-    }
-    return true
-  } catch (e) {
-    console.warn("[JWT] Failed to persist secret to KV:", e)
-    return false
-  }
+  return kvPutText(JWT_SECRET_KV_KEY, secret, env)
 }
 
 /**
@@ -142,30 +106,14 @@ let revokedLoaded = false
 async function ensureRevokedLoaded(env: any): Promise<void> {
   if (revokedLoaded) return
   revokedLoaded = true
-  try {
-    const { getKvBinding } = await import("../internal/model/db")
-    const kvInfo = await getKvBinding(env)
-    if (kvInfo.mode === "none" || !kvInfo.binding) return
-    const { binding, mode } = kvInfo
-    let val: any = null
-    if (mode === "blob") {
-      val = await binding.get(REVOKED_KV_KEY)
-    } else {
-      try {
-        val = await binding.get(REVOKED_KV_KEY, "text")
-      } catch {
-        val = await binding.get(REVOKED_KV_KEY)
-      }
-    }
-    if (val && typeof val.text === "function") val = await val.text()
-    if (!val) return
-    const arr = JSON.parse(String(val))
-    const now = Math.floor(Date.now() / 1000)
-    for (const item of arr) {
-      if (item && item.jti && item.exp > now) revokedJtis.add(item.jti)
-    }
-  } catch {
-    // 黑名单加载失败时降级为不拦截（不影响登录）
+  const arr = await kvGetJson<Array<{ jti: string; exp: number }>>(
+    REVOKED_KV_KEY,
+    env,
+  )
+  if (!Array.isArray(arr)) return
+  const now = Math.floor(Date.now() / 1000)
+  for (const item of arr) {
+    if (item && item.jti && item.exp > now) revokedJtis.add(item.jti)
   }
 }
 
@@ -176,42 +124,15 @@ export async function revokeToken(
 ): Promise<void> {
   if (!jti) return
   revokedJtis.add(jti)
-  try {
-    const { getKvBinding } = await import("../internal/model/db")
-    const kvInfo = await getKvBinding(env)
-    if (kvInfo.mode === "none" || !kvInfo.binding) return
-    const { binding, mode } = kvInfo
-    let arr: Array<{ jti: string; exp: number }> = []
-    if (mode === "blob") {
-      const val = await binding.get(REVOKED_KV_KEY)
-      if (val) arr = typeof val === "string" ? JSON.parse(val) : val
-    } else {
-      try {
-        const val = await binding.get(REVOKED_KV_KEY, "text")
-        if (val) arr = JSON.parse(String(val))
-      } catch {
-        const val = await binding.get(REVOKED_KV_KEY)
-        if (val) arr = typeof val === "string" ? JSON.parse(val) : val
-      }
-    }
-    const now = Math.floor(Date.now() / 1000)
-    arr = arr.filter((i) => i && i.exp > now)
-    arr.push({ jti, exp })
-    const payload = JSON.stringify(arr)
-    if (mode === "blob") {
-      if (typeof binding.set === "function")
-        await binding.set(REVOKED_KV_KEY, payload)
-      else if (typeof binding.put === "function")
-        await binding.put(REVOKED_KV_KEY, payload)
-    } else {
-      if (typeof binding.put === "function")
-        await binding.put(REVOKED_KV_KEY, payload)
-      else if (typeof binding.set === "function")
-        await binding.set(REVOKED_KV_KEY, payload)
-    }
-  } catch (e) {
-    console.warn("[JWT] Failed to persist revoked token to KV:", e)
-  }
+  const arr =
+    (await kvGetJson<Array<{ jti: string; exp: number }>>(
+      REVOKED_KV_KEY,
+      env,
+    )) || []
+  const now = Math.floor(Date.now() / 1000)
+  const kept = arr.filter((i) => i && i.exp > now)
+  kept.push({ jti, exp })
+  await kvPutJson(REVOKED_KV_KEY, kept, env)
 }
 
 export async function isTokenRevoked(jti: string, env: any): Promise<boolean> {
@@ -264,91 +185,6 @@ export async function generateCSRFToken(c: Context): Promise<string> {
  * （移除 Query 和 Body 来源，防止 JSON 劫持与 URL 泄露绕过）。
  * 纯公开端点（/api/public、/api/auth/login 等）由调用方自行豁免或走独立路由。
  */
-export async function csrfProtection(c: Context, next: () => Promise<void>) {
-  const method = c.req.method.toUpperCase()
-  if (["GET", "HEAD", "OPTIONS"].includes(method)) {
-    return next()
-  }
-  const token = c.req.header("x-csrf-token") || c.req.header("X-CSRF-Token")
-  if (!token) {
-    return c.json(
-      {
-        code: 403,
-        message: "CSRF token missing. Please include X-CSRF-Token header.",
-        data: null,
-      },
-      403,
-    )
-  }
-  try {
-    const { verify: verifyJwt } = await import("hono/jwt")
-    const secret = await getJwtSecret(c)
-    const payload: any = await verifyJwt(token, secret, "HS256")
-    if (payload.type !== "csrf") {
-      throw new Error("Invalid token type")
-    }
-    await next()
-  } catch {
-    return c.json(
-      {
-        code: 403,
-        message: "Invalid or expired CSRF token",
-        data: null,
-      },
-      403,
-    )
-  }
-}
-
-// ============ 审计日志中间件 ============
-/**
- * 记录所有状态修改操作（POST/PUT/DELETE/PATCH）。
- * 审计写入失败不影响主业务。
- */
-export async function auditMiddleware(c: Context, next: () => Promise<void>) {
-  const startTime = Date.now()
-  const method = c.req.method.toUpperCase()
-  const path = c.req.path
-  const shouldAudit = ["POST", "PUT", "DELETE", "PATCH"].includes(method)
-
-  await next()
-
-  if (shouldAudit) {
-    try {
-      const { logAudit } = await import("../internal/model/audit")
-      const user = await getUserFromContext(c).catch(() => null)
-      const duration = Date.now() - startTime
-      const statusCode = c.res.status || 200
-      const status =
-        statusCode >= 200 && statusCode < 400 ? "success" : "failure"
-      const ip =
-        c.req.header("cf-connecting-ip") ||
-        c.req.header("x-real-ip") ||
-        c.req.header("x-forwarded-for")?.split(",")[0]?.trim() ||
-        "unknown"
-
-      await logAudit(
-        {
-          user_id: user?.id,
-          username: user?.username || "anonymous",
-          ip,
-          action: `${method} ${path}`,
-          resource: path,
-          method,
-          status,
-          status_code: statusCode,
-          details: JSON.stringify({ duration_ms: duration }),
-          user_agent: c.req.header("user-agent"),
-          duration_ms: duration,
-        },
-        c.env,
-      )
-    } catch (err) {
-      console.warn("[Audit] Failed to log:", err)
-    }
-  }
-}
-
 /**
  * 从请求上下文解析当前用户：
  * - 静态 API Token（与 checkAdminAuth 同源）→ 视为管理员

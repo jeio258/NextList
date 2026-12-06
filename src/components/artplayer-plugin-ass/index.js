@@ -2,7 +2,7 @@ import SubtitlesOctopus from "@jellyfin/libass-wasm"
 // import workerUrl from "@jellyfin/libass-wasm/dist/js/subtitles-octopus-worker.js?url"
 // import wasmUrl from "@jellyfin/libass-wasm/dist/js/subtitles-octopus-worker.wasm?url"
 
-// import TimesNewRomanFont from "./fonts/TimesNewRoman.ttf?url"
+// 字体产物只包含 SIL OFL 1.1 的思源黑体，见 fonts/OFL-1.1.txt
 // import fallbackFont from "./fonts/SourceHanSansCN-Bold.woff2?url"
 
 import { useCDN } from "~/hooks"
@@ -12,7 +12,8 @@ const { fontsPath, libAssPath } = useCDN()
 const workerUrl = `${libAssPath()}/subtitles-octopus-worker.js`
 const wasmUrl = `${libAssPath()}/subtitles-octopus-worker.wasm`
 
-const TimesNewRomanFont = `${fontsPath()}/TimesNewRoman.ttf`
+// 只打包 SIL OFL 1.1 授权的思源黑体；Times New Roman 是随操作系统授权的
+// 商业字体，不能随产物分发（旧版本曾打包过，已移除）。
 const fallbackFont = `${fontsPath()}/SourceHanSansCN-Bold.woff2`
 
 let instance = null
@@ -65,9 +66,7 @@ function artplayerPluginAss(options) {
   return async (art) => {
     instance = new SubtitlesOctopus({
       // TODO: load available fonts from manage panel
-      availableFonts: {
-        "times new roman": toAbsoluteUrl(TimesNewRomanFont),
-      },
+      availableFonts: {},
       workerUrl: await loadWorker({ workerUrl, wasmUrl }),
       fallbackFont: toAbsoluteUrl(fallbackFont),
       video: art.template.$video,

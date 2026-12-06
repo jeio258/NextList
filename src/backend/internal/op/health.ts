@@ -132,13 +132,15 @@ export async function checkStorageById(
   id: number,
   envCtx?: any,
   timeoutMs?: number,
+  persist = true,
 ): Promise<StorageHealthResult | null> {
   const db = await getDb(envCtx)
   const storage = (db.storages || []).find((s: any) => s.id === id)
   if (!storage) return null
   const result = await checkStorageHealth(storage, timeoutMs)
   applyHealthResult(storage, result)
-  await saveDb(db, envCtx)
+  // persist=false：调用方会在同一请求里连其它改动一起落盘，省一次 KV 写
+  if (persist) await saveDb(db, envCtx)
   return result
 }
 
@@ -149,6 +151,7 @@ export async function checkStorageById(
 export async function checkAllStorages(
   envCtx?: any,
   timeoutMs?: number,
+  persist = true,
 ): Promise<StorageHealthResult[]> {
   const db = await getDb(envCtx)
   const results: StorageHealthResult[] = []
@@ -157,6 +160,6 @@ export async function checkAllStorages(
     applyHealthResult(storage, r)
     results.push(r)
   }
-  await saveDb(db, envCtx)
+  if (persist) await saveDb(db, envCtx)
   return results
 }

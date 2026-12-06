@@ -1,0 +1,33 @@
+{
+  "log": {
+    "setting_applied": "setting [{{key}}] applied",
+    "setting_created": "setting [{{key}}] created",
+    "setting_failed": "setting [{{key}}] failed: {{error}}",
+    "settings_applied": "{{count}} setting(s) applied",
+    "no_settings": "no settings in backup",
+    "user_created": "user [{{username}}] created (password hash preserved)",
+    "user_updated": "user [{{username}}] updated",
+    "user_skipped": "user [{{username}}] exists, skipped",
+    "user_failed": "user [{{username}}] failed: {{error}}",
+    "no_users": "no users in backup",
+    "no_importable_users": "no importable users in backup",
+    "storage_imported": "storage [{{path}}] ({{driver}}) imported",
+    "unsupported_driver": "storage [{{path}}] ({{driver}}) imported as disabled — driver unsupported by NextList",
+    "storage_updated": "storage [{{path}}] updated",
+    "storage_skipped": "storage [{{path}}] exists, skipped",
+    "storage_invalid": "storage [{{path}}] invalid, skipped",
+    "storage_failed": "storage [{{path}}] failed: {{error}}",
+    "no_storages": "no storages in backup",
+    "meta_created": "meta [{{path}}] created",
+    "meta_updated": "meta [{{path}}] updated",
+    "meta_skipped": "meta [{{path}}] exists, skipped",
+    "meta_invalid": "meta [{{path}}] invalid, skipped",
+    "meta_failed": "meta [{{path}}] failed: {{error}}",
+    "no_metas": "no metas in backup",
+    "share_created": "share [{{id}}] created",
+    "share_skipped": "share [{{id}}] exists or invalid, skipped",
+    "share_failed": "share [{{id}}] failed: {{error}}",
+    "shares_not_importable": "{{count}} share(s) present but not importable from OpenList format — skipped",
+    "done": "done"
+  }
+}

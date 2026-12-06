@@ -14,9 +14,15 @@ import {
   buildQrImageUrl,
 } from "../pkg/totp"
 import { getJwtSecret, revokeToken, isTokenRevoked } from "./middlewares"
-import { staticHash, setUserPassword } from "../pkg/password"
+import {
+  staticHash,
+  setUserPassword,
+  verifyUserPassword,
+  type CredentialKind,
+} from "../pkg/password"
 import { setCSRFToken, clearCSRFToken } from "../pkg/csrf"
 import { getAuditLogger } from "../pkg/audit"
+import { kvGetJson, kvPutText, kvRemove } from "../internal/model/kv"
 
 export const authRouter = new Hono()
 
@@ -32,10 +38,18 @@ const LOGIN_MAX_FAILURES = 5
 const LOGIN_MAX_FAILURES_GLOBAL = 20
 const LOGIN_LOCK_MS = 15 * 60 * 1000
 const LOGIN_MAX_LOCK_MS = 24 * 60 * 60 * 1000 // 最长锁定 24 小时
+const LOGIN_GLOBAL_MAX_LOCK_MS = 60 * 60 * 1000 // 全局（跨 IP）软锁最长 1 小时
 const loginFailures = new Map<
   string,
   { count: number; lockedUntil: number; attempts: number }
 >()
+// 每次登录都读两个 KV 键、失败再写两个键，配额消耗很高。
+// 进程内缓存 10s：同一实例内连续尝试不再读 KV；持久化最少 10s 一次
+//（锁定触发时强制落盘）。跨实例的一致性由这 10s 窗口的延迟换取。
+const FAILURE_CACHE_TTL_MS = 10000
+const FAILURE_PERSIST_MIN_MS = 10000
+const failureReadAt = new Map<string, number>()
+const failurePersistAt = new Map<string, number>()
 
 function clientIpOf(c: any): string {
   return (
@@ -54,48 +68,29 @@ function globalLoginKey(username: string): string {
   return `__global__|${String(username || "").toLowerCase()}`
 }
 
-function calculateLockDuration(attempts: number): number {
+function calculateLockDuration(
+  attempts: number,
+  maxMs = LOGIN_MAX_LOCK_MS,
+): number {
   const baseTime = LOGIN_LOCK_MS
   const multiplier = Math.pow(2, Math.floor(attempts / 5))
-  return Math.min(baseTime * multiplier, LOGIN_MAX_LOCK_MS)
+  return Math.min(baseTime * multiplier, maxMs)
 }
 
 async function bumpLoginFailure(
   key: string,
   maxFailures: number,
   env: any,
+  maxLockMs = LOGIN_MAX_LOCK_MS,
 ): Promise<void> {
   const now = Date.now()
-  let rec = loginFailures.get(key) || {
-    count: 0,
-    lockedUntil: 0,
-    attempts: 0,
-  }
-  try {
-    const { getKvBinding } = await import("../internal/model/db")
-    const kvInfo = await getKvBinding(env)
-    if (kvInfo.mode !== "none" && kvInfo.binding) {
-      const kvKey = `login_fail:${key}`
-      let val: any = null
-      try {
-        val = await kvInfo.binding.get(kvKey, "text")
-      } catch {
-        val = await kvInfo.binding.get(kvKey)
-      }
-      if (val && typeof val.text === "function") {
-        val = await val.text()
-      }
-      if (val) {
-        try {
-          rec = JSON.parse(String(val))
-        } catch {
-          // 解析失败，使用默认值
-        }
-      }
+  const stored = await readFailureRecord(key, env).catch(() => null)
+  let rec = stored ||
+    loginFailures.get(key) || {
+      count: 0,
+      lockedUntil: 0,
+      attempts: 0,
     }
-  } catch {
-    // KV 不可用，回退到内存模式
-  }
 
   if (rec.lockedUntil > now) return // already locked
 
@@ -103,7 +98,7 @@ async function bumpLoginFailure(
   rec.attempts += 1
 
   if (rec.count >= maxFailures) {
-    const lockDuration = calculateLockDuration(rec.attempts)
+    const lockDuration = calculateLockDuration(rec.attempts, maxLockMs)
     rec.lockedUntil = now + lockDuration
     rec.count = 0
     console.warn(
@@ -112,74 +107,64 @@ async function bumpLoginFailure(
   }
 
   loginFailures.set(key, rec)
+  failureReadAt.set(key, now)
 
-  try {
-    const { getKvBinding } = await import("../internal/model/db")
-    const kvInfo = await getKvBinding(env)
-    if (kvInfo.mode !== "none" && kvInfo.binding) {
-      const kvKey = `login_fail:${key}`
-      const payload = JSON.stringify(rec)
-      const ttl = Math.ceil((LOGIN_MAX_LOCK_MS + 3600000) / 1000)
-      if (typeof kvInfo.binding.put === "function") {
-        await kvInfo.binding.put(kvKey, payload, { expirationTtl: ttl })
-      }
-    }
-  } catch (err) {
-    console.warn("[Auth] Failed to persist login failure to KV:", err)
+  const persistedAt = failurePersistAt.get(key) || 0
+  const lockedNow = rec.lockedUntil > now
+  if (!lockedNow && now - persistedAt < FAILURE_PERSIST_MIN_MS) return
+
+  const persisted = await kvPutText(
+    `login_fail:${key}`,
+    JSON.stringify(rec),
+    env,
+    { expirationTtl: Math.ceil((LOGIN_MAX_LOCK_MS + 3600000) / 1000) },
+  )
+  if (persisted) failurePersistAt.set(key, now)
+}
+async function readFailureRecord(key: string, env: any): Promise<any | null> {
+  const cachedAt = failureReadAt.get(key) || 0
+  if (cachedAt && Date.now() - cachedAt < FAILURE_CACHE_TTL_MS) {
+    return loginFailures.get(key) || null
+  }
+  const stored = await kvGetJson<{
+    count: number
+    lockedUntil: number
+    attempts: number
+  }>(`login_fail:${key}`, env)
+  failureReadAt.set(key, Date.now())
+  if (stored) {
+    loginFailures.set(key, stored)
+    return stored
+  }
+  return loginFailures.get(key) || null
+}
+
+export function resetLoginFailureCache() {
+  loginFailures.clear()
+  failureReadAt.clear()
+  failurePersistAt.clear()
+}
+
+function pruneLoginFailures() {
+  if (loginFailures.size <= 10000) return
+  const now = Date.now()
+  for (const [k, v] of loginFailures) {
+    if (v.lockedUntil < now && v.count === 0) loginFailures.delete(k)
   }
 }
 
-async function isLoginLocked(
-  c: any,
-  username: string,
-  env: any,
-): Promise<boolean> {
-  if (loginFailures.size > 10000) {
-    const now = Date.now()
-    for (const [k, v] of loginFailures) {
-      if (v.lockedUntil < now && v.count === 0) loginFailures.delete(k)
-    }
-  }
-  const now = Date.now()
-  const ipKey = loginKey(c, username)
-  const globalKey = globalLoginKey(username)
-  let rec = loginFailures.get(ipKey)
-  let grec = loginFailures.get(globalKey)
+// IP+用户名：硬锁（即使密码正确也拒绝），防止单 IP 持续猜测。
+async function isIpLocked(c: any, username: string, env: any) {
+  pruneLoginFailures()
+  const record = await readFailureRecord(loginKey(c, username), env)
+  return Boolean(record && record.lockedUntil > Date.now())
+}
 
-  try {
-    const { getKvBinding } = await import("../internal/model/db")
-    const kvInfo = await getKvBinding(env)
-    if (kvInfo.mode !== "none" && kvInfo.binding) {
-      for (const key of [ipKey, globalKey]) {
-        const kvKey = `login_fail:${key}`
-        let val: any = null
-        try {
-          val = await kvInfo.binding.get(kvKey, "text")
-        } catch {
-          val = await kvInfo.binding.get(kvKey)
-        }
-        if (val && typeof val.text === "function") {
-          val = await val.text()
-        }
-        if (val) {
-          try {
-            const data = JSON.parse(String(val))
-            if (key === ipKey) rec = data
-            if (key === globalKey) grec = data
-            loginFailures.set(key, data)
-          } catch {
-            // 解析失败
-          }
-        }
-      }
-    }
-  } catch {
-    // KV 不可用，使用内存数据
-  }
-
-  if (rec && rec.lockedUntil > now) return true
-  if (grec && grec.lockedUntil > now) return true
-  return false
+// 用户名全局：软锁（只把错误密码的响应从 401 改成 429）。
+// 若这里也硬锁，任何人猛试 20 次就能把唯一管理员账号锁到 24 小时（DoS）。
+async function isGlobalLocked(username: string, env: any) {
+  const record = await readFailureRecord(globalLoginKey(username), env)
+  return Boolean(record && record.lockedUntil > Date.now())
 }
 
 async function recordLoginFailure(
@@ -192,6 +177,7 @@ async function recordLoginFailure(
     globalLoginKey(username),
     LOGIN_MAX_FAILURES_GLOBAL,
     env,
+    LOGIN_GLOBAL_MAX_LOCK_MS,
   )
 }
 
@@ -204,20 +190,14 @@ async function clearLoginFailures(
   const globalKey = globalLoginKey(username)
   loginFailures.delete(ipKey)
   loginFailures.delete(globalKey)
-  try {
-    const { getKvBinding } = await import("../internal/model/db")
-    const kvInfo = await getKvBinding(env)
-    if (kvInfo.mode !== "none" && kvInfo.binding) {
-      for (const key of [ipKey, globalKey]) {
-        const kvKey = `login_fail:${key}`
-        if (typeof kvInfo.binding.delete === "function") {
-          await kvInfo.binding.delete(kvKey)
-        }
-      }
-    }
-  } catch (err) {
-    console.warn("[Auth] Failed to clear login failures from KV:", err)
-  }
+  failureReadAt.delete(ipKey)
+  failureReadAt.delete(globalKey)
+  failurePersistAt.delete(ipKey)
+  failurePersistAt.delete(globalKey)
+  await Promise.all([
+    kvRemove(`login_fail:${ipKey}`, env),
+    kvRemove(`login_fail:${globalKey}`, env),
+  ])
 }
 
 /** 生成 JWT 唯一标识（jti），用于注销黑名单精确失效单个 token */
@@ -273,10 +253,11 @@ export async function hashPassword(plainPassword: string): Promise<string> {
 export async function validateUserPassword(
   user: any,
   rawPassword: string,
+  kind: CredentialKind = "plain",
 ): Promise<boolean> {
   const stored = String(user?.password || "")
   if (stored === rawPassword) return true
-  if (await verifyUserPasswordFromPlain(user, rawPassword)) return true
+  if (await verifyUserPasswordAs(user, rawPassword, kind)) return true
   // bootstrap admin/admin 默认值兼容
   const defaultAdminHash = await staticHash("admin")
   if (stored === "" || stored === "admin" || stored === defaultAdminHash) {
@@ -286,16 +267,17 @@ export async function validateUserPassword(
 }
 
 /** 复用 pkg/password：兼容带 salt 双层与无 salt 单层存储 */
-async function verifyUserPasswordFromPlain(
+async function verifyUserPasswordAs(
   user: any,
-  plain: string,
+  credential: string,
+  kind: CredentialKind,
 ): Promise<boolean> {
   try {
-    const { verifyUserPassword } = await import("../pkg/password")
-    return await verifyUserPassword(plain, {
-      password: user?.password || "",
-      salt: user?.salt,
-    })
+    return await verifyUserPassword(
+      credential,
+      { password: user?.password || "", salt: user?.salt },
+      kind,
+    )
   } catch {
     return false
   }
@@ -401,12 +383,14 @@ async function issueSession(c: any, user: any) {
 async function finalizeLoginSuccess(
   c: any,
   matchedUser: any,
-  rawPassword: string,
+  credential: string,
+  kind: CredentialKind,
 ) {
   await clearLoginFailures(c, matchedUser.username, c.env)
-  // 无 salt 的历史单层格式 -> 迁移为双层（带 per-user 盐）
-  if (!matchedUser.salt) {
-    await setUserPassword(matchedUser, rawPassword)
+  // 历史单层（无 salt）升级为带盐双层，但必须拿到明文才能升级：
+  // 静态哈希不可逆，拿它再哈希一次会把账号永久锁死（本次 bug 的根因）。
+  if (!matchedUser.salt && kind === "plain") {
+    await setUserPassword(matchedUser, credential)
     const db = await getDb(c.env)
     const idx = (db.users || []).findIndex((u: any) => u.id === matchedUser.id)
     if (idx !== -1) {
@@ -417,26 +401,13 @@ async function finalizeLoginSuccess(
 }
 
 // 统一登录处理（/login 走明文，/login/hash 走前端静态哈希）
-async function handleLogin(c: any, credential: string) {
+async function handleLogin(
+  c: any,
+  credential: string,
+  kind: CredentialKind,
+) {
   const body = await c.req.json().catch(() => ({}))
   const username = (body.username || "").trim()
-
-  // 防爆破：IP+用户名 / 全局用户名双维度锁定
-  if (await isLoginLocked(c, username, c.env)) {
-    await getAuditLogger().logLoginFailure(
-      c,
-      username,
-      "account locked (too many attempts)",
-    )
-    return c.json(
-      {
-        code: 429,
-        message: "Too many login attempts. Please try again later.",
-        data: null,
-      },
-      429,
-    )
-  }
 
   const { users } = await getOrInitUsers(c.env)
   const matchedUser = users.find(
@@ -444,19 +415,34 @@ async function handleLogin(c: any, credential: string) {
   )
 
   const passwordOk = matchedUser
-    ? await validateUserPassword(matchedUser, credential)
+    ? await validateUserPassword(matchedUser, credential, kind)
     : false
 
   if (!passwordOk) {
     await recordLoginFailure(c, username, c.env)
     await getAuditLogger().logLoginFailure(c, username, "invalid credentials")
+    // 锁只影响"错误口令"的响应码（401 → 429）。正确口令一律放行：
+    // 否则任何人都能用连续失败把唯一管理员锁死（曾导致无法登录）。
+    if (
+      (await isIpLocked(c, username, c.env)) ||
+      (await isGlobalLocked(username, c.env))
+    ) {
+      return c.json(
+        {
+          code: 429,
+          message: "Too many login attempts. Please try again later.",
+          data: null,
+        },
+        429,
+      )
+    }
     return c.json(
       { code: 401, message: "Invalid credentials", data: null },
       401,
     )
   }
 
-  await finalizeLoginSuccess(c, matchedUser, credential)
+  await finalizeLoginSuccess(c, matchedUser, credential, kind)
 
   const otpCheck = await checkUserOtp(matchedUser, body)
   if (!otpCheck.ok) {
@@ -476,14 +462,16 @@ async function handleLogin(c: any, credential: string) {
 authRouter.post("/login", async (c) => {
   const body = await c.req.json().catch(() => ({}))
   const rawPassword = body.password || ""
-  return handleLogin(c, rawPassword)
+  // 明文登录：校验与"单层→双层"迁移都基于明文
+  return handleLogin(c, rawPassword, "plain")
 })
 
 // POST /api/auth/login/hash —— 前端静态哈希（StaticHash）登录
 authRouter.post("/login/hash", async (c) => {
   const body = await c.req.json().catch(() => ({}))
   const inputHash = body.password || ""
-  return handleLogin(c, inputHash)
+  // 前端静态哈希登录：只校验，不做迁移（哈希不可逆，迁移会写坏记录）
+  return handleLogin(c, inputHash, "static")
 })
 
 // POST /api/me/update or /me/update

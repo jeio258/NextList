@@ -108,12 +108,10 @@ adminRouter.post("/storage/create", async (c) => {
     modified: new Date().toISOString(),
   }
   db.storages.push(newStorage)
-  await saveDb(db, c.env)
-  // Probe the new storage immediately so the UI reflects reality instead of
-  // a hardcoded "work". The storage is kept either way (import flows rely
-  // on that); a broken config shows up as "exception" + error message.
-  const probe = await checkStorageById(newStorage.id, c.env)
+  // Probe first, persist once: 探测与首次保存合并成单次 KV 写
+  const probe = await checkStorageById(newStorage.id, c.env, undefined, false)
   if (probe) applyHealthResultInline(newStorage, probe)
+  await saveDb(db, c.env)
   return c.json({ code: 200, message: "success", data: newStorage })
 })
 
@@ -157,10 +155,10 @@ adminRouter.post("/storage/update", async (c) => {
       mount_path: mountPath,
       modified: new Date().toISOString(),
     }
-    await saveDb(db, c.env)
     // Re-probe after edits (fixed credentials should clear "exception",
-    // broken ones should surface immediately).
-    await checkStorageById(body.id, c.env)
+    // broken ones should surface immediately) and persist both in one write.
+    await checkStorageById(body.id, c.env, undefined, false)
+    await saveDb(db, c.env)
   }
   return c.json({ code: 200, message: "success", data: null })
 })
@@ -179,10 +177,10 @@ adminRouter.post("/storage/enable", async (c) => {
   const s = db.storages.find((s: any) => s.id === id)
   if (s) {
     s.disabled = false
-    await saveDb(db, c.env)
     // Probe right away: the row just left "disabled" and must not flash a
     // stale "work"/"exception" verdict from before it was disabled.
-    await checkStorageById(id, c.env)
+    await checkStorageById(id, c.env, undefined, false)
+    await saveDb(db, c.env)
   }
   return c.json({ code: 200, message: "success", data: null })
 })

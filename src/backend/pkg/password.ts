@@ -24,6 +24,15 @@ async function sha256Hex(input: string): Promise<string> {
     .join("")
 }
 
+/**
+ * 口令输入的两种形态：
+ * - `plain`  ：明文（/auth/login、Basic 认证、管理页设置密码）
+ * - `static` ：前端的静态哈希 /auth/login/hash（sha256(pwd-SALT)）
+ * 调用方必须显式声明，不能让底层靠"看起来像 64 位 hex"去猜：
+ * 猜错一次就会把已是哈希的值再哈希一遍，账号从此登不进去。
+ */
+export type CredentialKind = "plain" | "static"
+
 /** 明文 -> 传输用静态哈希（对应 Go StaticHash） */
 export async function staticHash(plain: string): Promise<string> {
   return sha256Hex(`${plain}-${STATIC_HASH_SALT}`)
@@ -61,6 +70,22 @@ export function isHex64(value: string): boolean {
 }
 
 /**
+ * 备份导入：保留上游记录里的哈希与盐，不要重新哈希。
+ * 上游备份里的 password 已经是哈希，若再走 setUserPassword 会变成"哈希的哈希"，
+ * 导入用户从此无法用原密码登录。
+ */
+export function applyImportedPassword(
+  user: any,
+  record: { password?: string; salt?: string },
+): boolean {
+  const password = String(record.password || "")
+  if (!password) return false
+  user.password = password
+  user.salt = String(record.salt || "")
+  return true
+}
+
+/**
  * 统一写入口令（对应 Go User.SetPassword）：
  * 生成新盐并写入双层哈希。调用方负责 saveDb 持久化。
  */
@@ -70,26 +95,30 @@ export async function setUserPassword(user: any, plain: string): Promise<void> {
   user.pwd_update_at = new Date().toISOString()
 }
 
+/** 计算给定输入在指定存储形态下应有的存储值（单层 or 带盐双层） */
+export async function expectedPasswordHash(
+  credential: string,
+  user: { salt?: string },
+  kind: CredentialKind,
+): Promise<string> {
+  const staticHex = kind === "static" ? credential : await staticHash(credential)
+  return user.salt ? saltedHash(staticHex, user.salt) : staticHex
+}
+
 /**
- * 验证密码（兼容历史单层 sha256，推荐存储为双层）
- * @param plain 明文密码（或经过 staticHash 的前端哈希值）
- * @param user  含 password + salt 字段的用户对象
+ * 验证口令。
+ * - 有 salt：双层格式，`expected = saltedHash(staticHex, salt)`
+ * - 无 salt：历史单层格式，`expected = staticHex`
+ * kind 必须由调用方给出（见 CredentialKind 的注释）。
  */
 export async function verifyUserPassword(
-  plain: string,
+  credential: string,
   user: { password: string; salt?: string },
+  kind: CredentialKind,
 ): Promise<boolean> {
   if (!user.password) return false
-  if (user.salt) {
-    // 双层：先判断 plain 是否已经是 staticHash（前端哈希登录），
-    // 再判断是否是明文（直接登录）。
-    const staticHex = isHex64(plain) ? plain : await staticHash(plain)
-    const expected = await saltedHash(staticHex, user.salt)
-    return expected === user.password
-  }
-  // 历史单层：password == staticHash(plain)
-  const staticHex = isHex64(plain) ? plain : await staticHash(plain)
-  return staticHex === user.password
+  const expected = await expectedPasswordHash(credential, user, kind)
+  return expected === user.password
 }
 
 // ---- 工具函数（与存储无关） ----

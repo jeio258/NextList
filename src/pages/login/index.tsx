@@ -65,7 +65,25 @@ const Login = () => {
   )
   const { searchParams, to } = useRouter()
 
+  // 密码管理器自动填充不会触发 onInput，state 里可能是 localStorage 里的旧口令，
+  // 导致"密码明明正确却 401/反复锁定"。提交前以输入框实际值为准。
+  let userEl: HTMLInputElement | undefined
+  let pwdEl: HTMLInputElement | undefined
+  let otpEl: HTMLInputElement | undefined
+  const domValue = (name: string) =>
+    document.querySelector<HTMLInputElement>(`input[name="${name}"]`)?.value
+  const syncFields = () => {
+    const u = userEl?.value ?? domValue("username") ?? username()
+    const p = pwdEl?.value ?? domValue("password") ?? password()
+    const o = otpEl?.value ?? domValue("otp") ?? opt()
+    if (u !== username()) setUsername(u)
+    if (p !== password()) setPassword(p)
+    if (o !== opt()) setOpt(o)
+    return { u, p, o }
+  }
+
   const Login = async () => {
+    syncFields()
     if (remember() === "true") {
       localStorage.setItem("username", username())
       localStorage.setItem("password", password())
@@ -132,7 +150,9 @@ const Login = () => {
               name="otp"
               placeholder={t("login.otp-tips")}
               value={opt()}
+              ref={(el) => (otpEl = el)}
               onInput={(e) => setOpt(e.currentTarget.value)}
+              onChange={(e) => setOpt(e.currentTarget.value)}
               onKeyDown={(e) => {
                 if (e.key === "Enter") {
                   Login()
@@ -145,14 +165,18 @@ const Login = () => {
             name="username"
             placeholder={t("login.username-tips")}
             value={username()}
+            ref={(el) => (userEl = el)}
             onInput={(e) => setUsername(e.currentTarget.value)}
+            onChange={(e) => setUsername(e.currentTarget.value)}
           />
           <Input
             name="password"
             placeholder={t("login.password-tips")}
             type="password"
             value={password()}
+            ref={(el) => (pwdEl = el)}
             onInput={(e) => setPassword(e.currentTarget.value)}
+            onChange={(e) => setPassword(e.currentTarget.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter") {
                 Login()

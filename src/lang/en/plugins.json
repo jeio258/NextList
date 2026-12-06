@@ -82,5 +82,6 @@
     "empty": "No matching plugins found in the market.",
     "count": "Total",
     "desc_hint": "Plugins come from the remote plugin market (NextListWeb). Search by name and install with one click; the market URL can be changed in Settings - Global."
-  }
+  },
+  "status_column": "Status"
 }

@@ -2,6 +2,7 @@ import { objStore } from "~/store"
 import { FormUpload } from "./form"
 import { StreamUpload } from "./stream"
 import { HttpDirectUpload } from "./direct"
+import { ChunkedUpload } from "./chunked"
 import { Upload } from "./types"
 
 type Uploader = {
@@ -27,6 +28,11 @@ const AllUploads: Uploader[] = [
   {
     name: "Form",
     upload: FormUpload,
+    available: () => true,
+  },
+  {
+    name: "Chunked",
+    upload: ChunkedUpload,
     available: () => true,
   },
 ]

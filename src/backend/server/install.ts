@@ -21,6 +21,7 @@
 import { Hono } from "hono"
 import { getDb, saveDb, defaultDb } from "../internal/model/db"
 import {
+  applyImportedPassword,
   setUserPassword,
   staticHash,
   verifyUserPassword,
@@ -35,13 +36,14 @@ import {
   EXCLUDED_SETTING_KEYS,
   type BackupPayload,
 } from "../compat/openlist"
-import { convertImportStorage } from "./compat"
+import {
+  convertImportStorage,
+  makeLogEntry,
+  type LogCode,
+  type LogEntry,
+  type LogParams,
+} from "./compat"
 import { checkAllStorages } from "../internal/op/health"
-
-interface LogEntry {
-  type: "success" | "error" | "info"
-  msg: string
-}
 
 /** 进程内互斥标记：防止同一实例上的并发 complete 请求双写 */
 let installInFlight = false
@@ -53,7 +55,7 @@ export async function isAdminPasswordDefault(user: any): Promise<boolean> {
   try {
     if (user.salt) {
       // getOrInitUsers 会把全新 admin 初始化为带盐哈希的 "admin"
-      if (await verifyUserPassword("admin", user)) return true
+      if (await verifyUserPassword("admin", user, "plain")) return true
     } else if (stored === (await staticHash("admin"))) {
       return true
     }
@@ -69,7 +71,9 @@ export async function isAdminPasswordDefault(user: any): Promise<boolean> {
  */
 export async function isInstallRequired(env: any): Promise<boolean> {
   const db: any = await getDb(env)
-  if (db?.install_completed === true) return false
+  // D1/JSON 里可能是 boolean 也可能是 1，两者都算已安装
+  if (db?.install_completed === true || db?.install_completed === 1)
+    return false
   const admin = (db.users || []).find((u: any) => u.username === "admin")
   if (!admin) return true
   return await isAdminPasswordDefault(admin)
@@ -164,8 +168,8 @@ installRouter.post("/complete", async (c) => {
   installInFlight = true
   try {
     const log: LogEntry[] = []
-    const push = (type: LogEntry["type"], msg: string) =>
-      log.push({ type, msg })
+    const push = (type: LogEntry["type"], code: LogCode, params: LogParams = {}) =>
+      log.push(makeLogEntry(type, code, params))
     const counts = { settings: 0, users: 0, storages: 0, metas: 0, shares: 0 }
 
     // 深拷贝后修改：导入中途失败不会污染内存中的当前数据库
@@ -230,17 +234,14 @@ installRouter.post("/complete", async (c) => {
           }
           counts.settings++
         }
-        push(
-          counts.settings ? "success" : "info",
-          counts.settings
-            ? `${counts.settings} setting(s) applied`
-            : "no settings in backup",
-        )
+        if (counts.settings)
+          push("success", "settings_applied", { count: counts.settings })
+        else push("info", "no_settings")
 
         // ---- 2. users（仅普通用户；口令不可迁移，需安装后重置）----
         for (const u of usersFromOpenList(incomingUsers)) {
           if (db.users.some((x: any) => x.username === u.username)) {
-            push("info", `user [${u.username}] exists, skipped`)
+            push("info", "user_skipped", { username: u.username })
             continue
           }
           const maxId = db.users.reduce(
@@ -260,15 +261,15 @@ installRouter.post("/complete", async (c) => {
             allow_ldap: !!u.allow_ldap,
             pwd_update_at: new Date().toISOString(),
           }
-          await setUserPassword(pu, u.password || "123456")
+          // 备份里的 password 已是哈希：原样保留（含 salt），不重复哈希
+          if (!applyImportedPassword(pu, u)) {
+            await setUserPassword(pu, "123456")
+          }
           db.users.push(pu)
           counts.users++
-          push(
-            "success",
-            `user [${u.username}] created (password reset required)`,
-          )
+          push("success", "user_created", { username: u.username })
         }
-        if (!incomingUsers.length) push("info", "no users in backup")
+        if (!incomingUsers.length) push("info", "no_users")
 
         // ---- 3. storages ----
         const storages: any[] = Array.isArray(data.storages)
@@ -278,7 +279,7 @@ installRouter.post("/complete", async (c) => {
         for (const st of storages) {
           const mountPath = normMountPath(st.mount_path || "")
           if (!mountPath || mountPath === "/" || !st.driver) {
-            push("error", `storage [${st.mount_path}] invalid, skipped`)
+            push("error", "storage_invalid", { path: st.mount_path })
             continue
           }
           try {
@@ -288,7 +289,7 @@ installRouter.post("/complete", async (c) => {
                 (s: any) => normMountPath(s.mount_path) === mountPath,
               )
             ) {
-              push("info", `storage [${mountPath}] exists, skipped`)
+              push("info", "storage_skipped", { path: mountPath })
               continue
             }
             const id = db.storages.length
@@ -303,16 +304,17 @@ installRouter.post("/complete", async (c) => {
             counts.storages++
             push(
               supported ? "success" : "info",
-              `storage [${mountPath}] (${st.driver}) imported` +
-                (supported
-                  ? ""
-                  : " as disabled — driver unsupported by NextList"),
+              supported ? "storage_imported" : "unsupported_driver",
+              { path: mountPath, driver: st.driver },
             )
           } catch (e: any) {
-            push("error", `storage [${mountPath}] failed: ${e.message}`)
+            push("error", "storage_failed", {
+              path: mountPath,
+              error: e.message,
+            })
           }
         }
-        if (!storages.length) push("info", "no storages in backup")
+        if (!storages.length) push("info", "no_storages")
 
         // ---- 4. metas ----
         const metas = metasFromOpenList(
@@ -322,11 +324,11 @@ installRouter.post("/complete", async (c) => {
         for (const m of metas) {
           const path = normPath(m.path || "")
           if (!path || path === "/") {
-            push("error", `meta [${m.path}] invalid, skipped`)
+            push("error", "meta_invalid", { path: m.path })
             continue
           }
           if (db.metas.some((x: any) => normPath(x.path) === path)) {
-            push("info", `meta [${path}] exists, skipped`)
+            push("info", "meta_skipped", { path })
             continue
           }
           const id = db.metas.length
@@ -334,9 +336,9 @@ installRouter.post("/complete", async (c) => {
             : 1
           db.metas.push({ ...m, id, path })
           counts.metas++
-          push("success", `meta [${path}] created`)
+          push("success", "meta_created", { path })
         }
-        if (!metas.length) push("info", "no metas in backup")
+        if (!metas.length) push("info", "no_metas")
 
         // ---- 5. shares（仅原生备份携带）----
         const shares: any[] = Array.isArray(data.shares) ? data.shares : []
@@ -344,12 +346,12 @@ installRouter.post("/complete", async (c) => {
           if (!db.shares) db.shares = []
           for (const s of shares) {
             if (!s?.id || db.shares.some((x: any) => x.id === s.id)) {
-              push("info", `share [${s?.id}] exists or invalid, skipped`)
+              push("info", "share_skipped", { id: s?.id })
               continue
             }
             db.shares.push(s)
             counts.shares++
-            push("success", `share [${s.id}] created`)
+            push("success", "share_created", { id: s.id })
           }
         }
       } catch (e: any) {

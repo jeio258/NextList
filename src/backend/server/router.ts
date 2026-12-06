@@ -16,6 +16,7 @@ import { mcpRouter } from "./mcp"
 import { debugRouter } from "./debug"
 import { shareRouter } from "./share"
 import { updatePwdHandler } from "./user"
+import { getDb, getKvStatus, getStorageDiagnostics } from "../internal/model/db"
 
 export function setupRouter(app: Hono) {
   // CORS Middleware
@@ -65,4 +66,37 @@ export function setupRouter(app: Hono) {
       environment: (c.env as any)?.ENVIRONMENT || "development",
     }),
   )
+
+  // 存储自检：不需要登录，只暴露后端类型/条数/错误文本，不含任何密钥。
+  // 用来区分「站点跑在哪个 Worker」以及「配置到底有没有落盘」。
+  app.get("/healthz", async (c) => {
+    const payload: Record<string, any> = {
+      ok: false,
+      name: "NextList",
+      version: "alpha0.1.2",
+    }
+    try {
+      const db = await getDb(c.env)
+      const status = await getKvStatus(c.env)
+      const diag = getStorageDiagnostics()
+      payload.backend = status.backend
+      payload.platform = status.platform
+      payload.layout = status.layout
+      payload.revision = diag.revision
+      payload.counts = status.counts
+      payload.settings = db.settings?.length || 0
+      payload.storages = db.storages?.length || 0
+      payload.users = db.users?.length || 0
+      payload.read_error = diag.last_read_error
+      payload.last_save = diag.last_save
+      // JWT 密钥来源：无 KV 且未设 JWT_SECRET 时会退化为进程内随机，
+      // 冷启动/多实例会导致登录态频繁失效，这里显式暴露给部署者。
+      payload.jwt_secret_env = Boolean((c.env as any)?.JWT_SECRET)
+      payload.ok =
+        !diag.last_read_error && (payload.settings > 0 || payload.users > 0)
+    } catch (err: any) {
+      payload.error = err?.message || String(err)
+    }
+    return c.json(payload, payload.ok ? 200 : 503)
+  })
 }

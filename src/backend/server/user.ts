@@ -301,10 +301,11 @@ export const updatePwdHandler = async (c: any) => {
     const user = db.users[userIdx]
 
     if (user.password) {
-      const oldMatches = await verifyUserPassword(oldPassword, {
-        password: user.password || "",
-        salt: user.salt,
-      })
+      const oldMatches = await verifyUserPassword(
+        oldPassword,
+        { password: user.password || "", salt: user.salt },
+        "plain",
+      )
       if (!oldMatches) {
         return c.json(
           { code: 400, message: "Incorrect old password", data: null },

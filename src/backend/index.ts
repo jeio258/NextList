@@ -2,7 +2,7 @@ import { Hono } from "hono"
 import { setupRouter } from "./server/router"
 import { rawRouter } from "./server/raw"
 import { webdavRouter } from "./server/webdav"
-import { setEnvCtx } from "./internal/model/db"
+import { getSettings, setEnvCtx } from "./internal/model/db"
 
 const app = new Hono()
 
@@ -12,6 +12,40 @@ let spaFallbackHtml: string | null = null
 
 export function setSpaFallbackHtml(html: string) {
   spaFallbackHtml = html
+}
+
+// 站点设置里的"自定义头部/自定义脚本"（customize_head / customize_body）。
+// SPA 由 ASSETS/KV 直出，注入只能发生在服务端这一层；按注入内容的哈希缓存，
+// 设置不变时只有一次字符串比较，不额外读盘、不额外占 CPU。
+let indexTemplate: string | null = null
+let composedIndex: { key: string; html: string } | null = null
+
+export function resetCustomHtmlCache() {
+  composedIndex = null
+}
+
+async function composeIndexHtml(template: string): Promise<string> {
+  if (indexTemplate !== template) {
+    indexTemplate = template
+    composedIndex = null
+  }
+  let head = ""
+  let body = ""
+  try {
+    const settings = (await getSettings()) || {}
+    head = String(settings.customize_head || "").trim()
+    body = String(settings.customize_body || "").trim()
+  } catch {
+    // 读设置失败时按无自定义内容处理
+  }
+  const key = `${head}\u0000${body}`
+  if (composedIndex?.key === key) return composedIndex.html
+
+  let html = template
+  if (head) html = html.replace(/<\/head>/i, `${head}\n</head>`)
+  if (body) html = html.replace(/<\/body>/i, `${body}\n</body>`)
+  composedIndex = { key, html }
+  return html
 }
 
 app.use("*", async (c, next) => {
@@ -43,6 +77,21 @@ app.route("/p", rawRouter)
 app.route("/dav", webdavRouter)
 
 // Catch-all handler for static assets & SPA frontend serving via Cloudflare Assets
+/** 直出 index.html 时注入自定义头部/脚本，并统一 no-cache。 */
+async function serveIndexFromResponse(
+  c: any,
+  res: Response,
+): Promise<Response> {
+  const headers = new Headers(res.headers)
+  headers.set("Cache-Control", "no-cache, must-revalidate")
+  headers.set("Content-Type", "text/html; charset=utf-8")
+  if (c.req.method === "HEAD" || res.status !== 200) {
+    return new Response(res.body, { status: res.status, headers })
+  }
+  const html = await composeIndexHtml(await res.text())
+  return new Response(html, { status: 200, headers })
+}
+
 app.all("*", async (c) => {
   const env = c.env as any
   if (env && env.ASSETS && typeof env.ASSETS.fetch === "function") {
@@ -53,20 +102,22 @@ app.all("*", async (c) => {
       // 会被 Cloudflare 边缘/浏览器长期缓存，导致旧 HTML 引用旧 hash 的 JS/CSS。
       // 只对 HTML 入口 no-cache（JS/CSS 带 hash 可安全长期缓存）。
       if (url.pathname === "/" || url.pathname === "/index.html") {
-        const headers = new Headers(res.headers)
-        headers.set("Cache-Control", "no-cache, must-revalidate")
-        return new Response(res.body, { status: res.status, headers })
+        return serveIndexFromResponse(c, res)
       }
       return res
     }
     // SPA fallback: return index.html for non-asset routes (e.g. /login, /manage)
     const indexReq = new Request(`${url.origin}/index.html`, c.req.raw)
-    return env.ASSETS.fetch(indexReq)
+    return serveIndexFromResponse(c, await env.ASSETS.fetch(indexReq))
   }
   // EdgeOne 等 ASSETS 缺席的环境：直接返回构建期内联的 SPA 壳，
   // 避免前端路由（/@manage/* 等）落到 404 文本导致整站不可达
   if (spaFallbackHtml && (c.req.method === "GET" || c.req.method === "HEAD")) {
-    return c.body(spaFallbackHtml, 200, {
+    const html =
+      c.req.method === "HEAD"
+        ? spaFallbackHtml
+        : await composeIndexHtml(spaFallbackHtml)
+    return c.body(html, 200, {
       "Content-Type": "text/html; charset=utf-8",
       // HTML 入口必须 no-cache，否则新版本部署后旧 HTML 仍引用旧 hash 的 JS/CSS
       "Cache-Control": "no-cache, must-revalidate",

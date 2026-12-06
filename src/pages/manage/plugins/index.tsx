@@ -233,7 +233,7 @@ const Plugins = () => {
                   <Th>{t("plugins.type")}</Th>
                   <Th>{t("plugins.version")}</Th>
                   <Th>{t("plugins.author")}</Th>
-                  <Th>{t("plugins.status")}</Th>
+                  <Th>{t("plugins.status_column")}</Th>
                   <Th>{t("global.operations")}</Th>
                 </Tr>
               </Thead>

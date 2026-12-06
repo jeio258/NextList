@@ -8,17 +8,37 @@ preview_urls = false
 [assets]
 directory = "./dist"
 binding = "ASSETS"
+# 关键：Cloudflare Assets 默认会在 Worker 之前直出静态文件，
+# 这样 "/" 与 "/index.html" 根本不会进入 Worker，服务端的
+# customize_head / customize_body 注入就永远不生效。
+# 必须把这两个入口强制交给 Worker，再由 Worker 回源 ASSETS。
+run_worker_first = ["/", "/index.html", "/*.html"]
 
 
 [vars]
 ENVIRONMENT = "production"
 ADMIN_USERNAME = "admin"
-ADMIN_PASSWORD = "admin"
 VITE_API_URL = "/api"
+# 存储：纯 D1（主配置 + 操作日志都落 D1，不依赖 KV）
+# 需要回退到 KV 时再补 [[kv_namespaces]] 并设 DB_BACKEND=kv
+# DB_BACKEND = "d1"
+# OPLOG_FLUSH_MS = 15000
 
-[[kv_namespaces]]
-binding = "NEXTLIST_KV"
-id = "18242dc095c84745a2f88df2e35b5935"
+# D1 绑定（当前唯一持久化后端：主配置 + oplog）
+# 新建实例步骤：wrangler d1 create nextlist → 填 database_id → wrangler d1 migrations apply nextlist --remote
+# R2 绑定（可选：挂载"绑定式 R2"存储，与 FileCodeBox-worker 同一种用法）
+# 1) 控制台/R2 创建桶：wrangler r2 bucket create <bucket-name>
+# 2) 把下面的 binding 变量名与桶名填上（binding 是代码里 env.<名字>，桶名是 R2 里实际的桶）
+# 3) 管理后台 → 存储 → 驱动选 "R2Binding"，addition.binding 填同一个变量名
+[[r2_buckets]]
+binding = "FILE_STORE"
+bucket_name = "nextlist-files"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "nextlist"
+database_id = "4eb43410-1c92-45dc-a1a4-e0ecc176e188"
+migrations_dir = "migrations"
 
 
 

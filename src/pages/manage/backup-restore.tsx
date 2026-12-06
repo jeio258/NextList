@@ -24,6 +24,7 @@ import {
 } from "~/types"
 import { createSignal, For } from "solid-js"
 import crypto from "crypto-js"
+import { t as translate } from "~/app/i18n"
 
 interface Data {
   encrypted: string
@@ -34,6 +35,12 @@ interface Data {
   shares: ShareInfo[]
 }
 type LogType = "success" | "error" | "info"
+interface LogEntry {
+  type: LogType
+  msg: string
+  code?: string
+  params?: Record<string, string | number>
+}
 const LogMap = {
   success: {
     icon: "✅",
@@ -48,13 +55,28 @@ const LogMap = {
     color: "$info9",
   },
 }
-const Log = (props: { msg: string; type: LogType }) => {
+const Log = (props: LogEntry) => {
   return (
     <HStack w="$full" spacing="$1">
       <Text>{LogMap[props.type].icon}</Text>
-      <Text color={LogMap[props.type].color}>{props.msg}</Text>
+      <Text color={LogMap[props.type].color}>{logText(props)}</Text>
     </HStack>
   )
+}
+
+/**
+ * 服务端日志以 code 为准做 i18n；缺 key 时回退到后端返回的英文 msg，
+ * 因此旧后端/未知 code 仍能正常显示，不会出现裸 key。
+ */
+const logText = (entry: LogEntry) => {
+  if (entry.code) {
+    const translated = (translate as any)(
+      `backup.log.${entry.code}`,
+      entry.params,
+    )
+    if (typeof translated === "string") return translated
+  }
+  return entry.msg
 }
 
 const BackupRestore = () => {
@@ -63,14 +85,14 @@ const BackupRestore = () => {
   const t = useT()
   useManageTitle("manage.sidemenu.backup-restore")
   let logRef!: HTMLDivElement
-  const [log, setLog] = createSignal<
-    {
-      type: LogType
-      msg: string
-    }[]
-  >([])
-  const appendLog = (msg: string, type: LogType) => {
-    setLog((prev) => [...prev, { type, msg }])
+  const [log, setLog] = createSignal<LogEntry[]>([])
+  const appendLog = (
+    msg: string,
+    type: LogType,
+    code?: string,
+    params?: Record<string, string | number>,
+  ) => {
+    setLog((prev) => [...prev, { type, msg, code, params }])
     logRef.scrollTop = logRef.scrollHeight
   }
   const [getSettingsLoading, getSettings] = useFetch(
@@ -239,7 +261,7 @@ const BackupRestore = () => {
         await importOL(payload),
         (data) => {
           for (const entry of data?.log || []) {
-            appendLog(entry.msg, entry.type)
+            appendLog(entry.msg, entry.type, entry.code, entry.params)
           }
           appendLog(t("br.finish_restore"), "info")
         },

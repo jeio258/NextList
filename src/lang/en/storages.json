@@ -48,7 +48,8 @@
       "back": "Folders at Bottom"
     },
     "enable_sign": "Enable sign",
-    "disable_index": "Disable index"
+    "disable_index": "Disable index",
+    "check": "Check"
   },
   "table_fields": {
     "status": {
