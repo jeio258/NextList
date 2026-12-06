@@ -3,6 +3,7 @@
 
 export const mediafireDriverConfig = {
   name: "MediaFire",
+  label: "MediaFire",
   default_mount_path: "/mediafire",
   common: [
     {

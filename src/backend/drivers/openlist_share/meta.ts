@@ -2,6 +2,7 @@
 // Ported from: https://github.com/OpenListTeam/OpenList/tree/main/drivers/openlist_share
 export const openListShareDriverConfig = {
   name: "OpenListShare",
+  label: "OpenList 分享",
   default_mount_path: "/openlist_share",
   common: [
     {

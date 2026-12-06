@@ -8,6 +8,7 @@
 
 export const cloudreveDriverConfig = {
   name: "Cloudreve",
+  label: "Cloudreve",
   default_mount_path: "/cloudreve",
   common: [
     {

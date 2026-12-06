@@ -7,6 +7,7 @@
 
 export const wpsDriverConfig = {
   name: "WPS",
+  label: "WPS",
   default_mount_path: "/wps",
   common: [
     {

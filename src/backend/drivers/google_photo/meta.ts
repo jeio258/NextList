@@ -10,6 +10,7 @@
 
 export const googlePhotoDriverConfig = {
   name: "GooglePhoto",
+  label: "Google 相册",
   default_mount_path: "/google_photo",
   common: [
     {

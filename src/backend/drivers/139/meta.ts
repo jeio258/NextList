@@ -3,6 +3,7 @@
 
 export const cloud139DriverConfig = {
   name: "139Cloud",
+  label: "139 云盘",
   default_mount_path: "/139",
   common: [
     {

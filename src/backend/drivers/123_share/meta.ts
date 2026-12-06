@@ -3,6 +3,7 @@
 
 export const pan123ShareDriverConfig = {
   name: "123PanShare",
+  label: "123 分享",
   default_mount_path: "/123_share",
   common: [
     {

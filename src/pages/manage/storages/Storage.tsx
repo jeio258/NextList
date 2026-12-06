@@ -15,12 +15,13 @@ import {
 import { Show, Switch, Match } from "solid-js"
 import { useFetch, useRouter, useT } from "~/hooks"
 import { getMainColor } from "~/store"
-import { MountDetails, PEmptyResp, Storage } from "~/types"
+import { MountDetails, PEmptyResp, PResp, Storage } from "~/types"
 import {
   handleResp,
   handleRespWithNotifySuccess,
   notify,
   r,
+  formatDate,
   showDiskUsage,
   usedPercentage,
   toReadableUsage,
@@ -28,9 +29,29 @@ import {
 } from "~/utils"
 import { DeletePopover } from "../common/DeletePopover"
 
+/**
+ * 与后端 src/backend/internal/op/health.ts 的 StorageHealthResult 对齐
+ * （只保留前端展示需要的字段）。cached=true 表示后端直接复用了未过期的
+ * 探测缓存、没有再次访问外网。
+ */
+export interface StorageHealthResult {
+  id: number
+  status: string
+  message: string
+  checked_at: string
+  cached?: boolean
+  expires_at?: string
+}
+
 interface StorageProps {
   storage: Storage
   refresh: () => void
+  /** 外部（如「检测全部」）正在探测中 */
+  checking?: boolean
+  /** 本页周期内后端返回的探测结果，用于展示缓存状态与时间 */
+  health?: StorageHealthResult
+  /** 子项拿到探测结果后回传，避免刷新列表后丢失 cached 标记 */
+  onHealth?: (result: StorageHealthResult) => void
 }
 
 /**
@@ -46,9 +67,28 @@ function effectiveStatus(storage: Storage): string {
   return "work"
 }
 
-function StorageStatus(props: { storage: Storage }) {
+function formatCheckedAt(iso: string): string {
+  const d = new Date(iso)
+  return Number.isNaN(d.getTime()) ? iso : formatDate(iso)
+}
+
+function StorageStatus(props: {
+  storage: Storage
+  checking?: boolean
+  health?: StorageHealthResult
+}) {
   const t = useT()
   const status = () => effectiveStatus(props.storage)
+  const checkedAt = () =>
+    props.health?.checked_at || props.storage.checked_at || ""
+  // 缓存/上次检测的时间脚注：探测进行中时让位给「检测中」标记
+  const timeLabel = () => {
+    if (props.checking || !checkedAt()) return ""
+    const time = formatCheckedAt(checkedAt())
+    return props.health?.cached
+      ? t("storages.table_fields.status.cached", { time })
+      : t("storages.table_fields.status.checked_at", { time })
+  }
   return (
     <VStack alignItems="start" spacing="$0_5" w="$full">
       <HStack spacing="$2">
@@ -70,7 +110,17 @@ function StorageStatus(props: { storage: Storage }) {
             </Badge>
           </Match>
         </Switch>
+        <Show when={props.checking}>
+          <Badge colorScheme="info">
+            {t("storages.table_fields.status.checking")}
+          </Badge>
+        </Show>
       </HStack>
+      <Show when={timeLabel()}>
+        <Text fontSize="$xs" color="$neutral11">
+          {timeLabel()}
+        </Text>
+      </Show>
       <Show when={status() === "exception" && props.storage.status_message}>
         <Text
           fontSize="$xs"
@@ -85,7 +135,30 @@ function StorageStatus(props: { storage: Storage }) {
   )
 }
 
-function StorageOp(props: StorageProps) {
+/**
+ * Per-storage「立即检测」：永远带 bypass，忽略后端的 TTL 缓存重新探测。
+ * URL 与参数语义保持不变，只追加了一个可选的 bypass 查询参数。
+ */
+function useStorageCheck(props: StorageProps) {
+  const [checkLoading, check] = useFetch(
+    (bypass: boolean): PResp<StorageHealthResult> =>
+      r.post(
+        `/admin/storage/check?id=${props.storage.id}${bypass ? "&bypass=1" : ""}`,
+      ),
+  )
+  const runCheck = async (bypass = true) => {
+    const resp = await check(bypass)
+    handleResp(resp, (data) => {
+      if (data) props.onHealth?.(data)
+      props.refresh()
+    })
+  }
+  return [checkLoading, runCheck] as const
+}
+
+function StorageOp(
+  props: StorageProps & { checkLoading: boolean; onCheck: () => void },
+) {
   const t = useT()
   const { to } = useRouter()
   const [deleteLoading, deleteStorage] = useFetch(
@@ -98,9 +171,6 @@ function StorageOp(props: StorageProps) {
           props.storage.id
         }`,
       ),
-  )
-  const [checkLoading, checkStorage] = useFetch(
-    (): PEmptyResp => r.post(`/admin/storage/check?id=${props.storage.id}`),
   )
   return (
     <>
@@ -123,15 +193,7 @@ function StorageOp(props: StorageProps) {
       >
         {t(`global.${props.storage.disabled ? "enable" : "disable"}`)}
       </Button>
-      <Button
-        loading={checkLoading()}
-        onClick={async () => {
-          const resp = await checkStorage()
-          handleResp(resp, () => {
-            props.refresh()
-          })
-        }}
-      >
+      <Button loading={props.checkLoading} onClick={props.onCheck}>
         {t("storages.common.check")}
       </Button>
       <DeletePopover
@@ -173,6 +235,8 @@ function StorageUsage(props: { details: MountDetails | undefined }) {
 
 export function StorageGridItem(props: StorageProps) {
   const t = useT()
+  const [checkLoading, runCheck] = useStorageCheck(props)
+  const checking = () => props.checking === true || checkLoading() === true
   return (
     <VStack
       w="$full"
@@ -209,11 +273,19 @@ export function StorageGridItem(props: StorageProps) {
         </Show>
       </HStack>
       <HStack>
-        <StorageStatus storage={props.storage} />
+        <StorageStatus
+          storage={props.storage}
+          checking={checking()}
+          health={props.health}
+        />
       </HStack>
       <Text css={{ wordBreak: "break-all" }}>{props.storage.remark}</Text>
       <HStack spacing="$2">
-        <StorageOp {...props} />
+        <StorageOp
+          {...props}
+          checkLoading={checking()}
+          onCheck={() => runCheck(true)}
+        />
       </HStack>
     </VStack>
   )
@@ -221,6 +293,8 @@ export function StorageGridItem(props: StorageProps) {
 
 export function StorageListItem(props: StorageProps) {
   const t = useT()
+  const [checkLoading, runCheck] = useStorageCheck(props)
+  const checking = () => props.checking === true || checkLoading() === true
   return (
     <Tr>
       <Td>{props.storage.mount_path}</Td>
@@ -230,12 +304,20 @@ export function StorageListItem(props: StorageProps) {
         <StorageUsage details={props.storage.mount_details} />
       </Td>
       <Td>
-        <StorageStatus storage={props.storage} />
+        <StorageStatus
+          storage={props.storage}
+          checking={checking()}
+          health={props.health}
+        />
       </Td>
       <Td>{props.storage.remark}</Td>
       <Td>
         <HStack spacing="$2">
-          <StorageOp {...props} />
+          <StorageOp
+            {...props}
+            checkLoading={checking()}
+            onCheck={() => runCheck(true)}
+          />
         </HStack>
       </Td>
     </Tr>

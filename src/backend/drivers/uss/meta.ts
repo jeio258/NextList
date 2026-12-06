@@ -3,6 +3,7 @@
 
 export const ussDriverConfig = {
   name: "USS",
+  label: "USS",
   default_mount_path: "/uss",
   common: [
     {

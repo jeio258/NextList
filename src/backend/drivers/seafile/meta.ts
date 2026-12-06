@@ -3,6 +3,7 @@
 
 export const seafileDriverConfig = {
   name: "Seafile",
+  label: "Seafile",
   default_mount_path: "/seafile",
   common: [
     {

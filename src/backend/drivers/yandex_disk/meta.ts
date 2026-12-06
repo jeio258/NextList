@@ -3,6 +3,7 @@
 
 export const yandexDiskDriverConfig = {
   name: "YandexDisk",
+  label: "YandexDisk",
   default_mount_path: "/yandex-disk",
   common: [
     {

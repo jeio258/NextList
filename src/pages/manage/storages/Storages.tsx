@@ -24,8 +24,12 @@ import {
 import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js"
 import { useFetch, useManageTitle, useRouter, useT } from "~/hooks"
 import { handleResp, notify, r } from "~/utils"
-import { EmptyResp, PageResp, PEmptyResp, Resp, Storage } from "~/types"
-import { StorageGridItem, StorageListItem } from "./Storage"
+import { EmptyResp, PageResp, PResp, Resp, Storage } from "~/types"
+import {
+  StorageGridItem,
+  StorageListItem,
+  StorageHealthResult,
+} from "./Storage"
 import { createStorageSignal } from "@solid-primitives/storage"
 
 const Storages = () => {
@@ -40,13 +44,32 @@ const Storages = () => {
     const resp = await getStorages()
     handleResp(resp, (data) => setStorages(data.content))
   }
+  // 后端本轮返回的探测结果（含 cached 标记），按存储 id 索引
+  const [healthById, setHealthById] = createSignal<
+    Record<number, StorageHealthResult>
+  >({})
+  const rememberHealth = (results: StorageHealthResult[] | undefined) => {
+    if (!Array.isArray(results)) return
+    const next: Record<number, StorageHealthResult> = {}
+    for (const result of results) next[result.id] = result
+    setHealthById(next)
+  }
+  // 单个存储的检测结果：合并进映射，刷新列表后 cached 标记不丢
+  const rememberHealthById = (result: StorageHealthResult) => {
+    setHealthById((prev) => ({ ...prev, [result.id]: result }))
+  }
   const [checkAllLoading, checkAll] = useFetch(
-    (): PEmptyResp => r.post("/admin/storage/check_all"),
+    // 页面进入时复用未过期的缓存；用户点「检测全部」传 bypass 强制重测
+    (bypass: boolean): PResp<StorageHealthResult[]> =>
+      r.post(`/admin/storage/check_all${bypass ? "?bypass=1" : ""}`),
   )
-  const runCheckAll = async (silent = false) => {
-    const resp = await checkAll()
-    handleResp(resp, () => {
-      if (!silent) notify.success(t("storages.other.check_success"))
+  const runCheckAll = async (
+    opts: { silent?: boolean; bypass?: boolean } = {},
+  ) => {
+    const resp = await checkAll(opts.bypass === true)
+    handleResp(resp, (data) => {
+      rememberHealth(data)
+      if (!opts.silent) notify.success(t("storages.other.check_success"))
       refresh()
     })
   }
@@ -60,7 +83,8 @@ const Storages = () => {
   refresh()
   // Probe every storage once on page entry so statuses reflect reality
   // (silent: errors are shown per-storage in the list, not as a toast).
-  void runCheckAll(true)
+  // 不传 bypass：60s 内的探测结果直接复用，避免每次进页面都打外网。
+  void runCheckAll({ silent: true })
   const loadAll = async () => {
     const resp: EmptyResp = await r.post("/admin/storage/load_all")
     handleResp(resp, () => {
@@ -111,7 +135,10 @@ const Storages = () => {
         >
           {t("storages.other.load_all")}
         </Button>
-        <Button loading={checkAllLoading()} onClick={() => runCheckAll()}>
+        <Button
+          loading={checkAllLoading()}
+          onClick={() => runCheckAll({ bypass: true })}
+        >
           {t("storages.other.check_all")}
         </Button>
         <Show when={drivers().length > 0}>
@@ -167,7 +194,13 @@ const Storages = () => {
           >
             <For each={shownStorages()}>
               {(storage) => (
-                <StorageGridItem storage={storage} refresh={refresh} />
+                <StorageGridItem
+                  storage={storage}
+                  refresh={refresh}
+                  checking={checkAllLoading()}
+                  health={healthById()[storage.id]}
+                  onHealth={rememberHealthById}
+                />
               )}
             </For>
           </Grid>
@@ -195,7 +228,13 @@ const Storages = () => {
               <Tbody>
                 <For each={shownStorages()}>
                   {(storage) => (
-                    <StorageListItem storage={storage} refresh={refresh} />
+                    <StorageListItem
+                      storage={storage}
+                      refresh={refresh}
+                      checking={checkAllLoading()}
+                      health={healthById()[storage.id]}
+                      onHealth={rememberHealthById}
+                    />
                   )}
                 </For>
               </Tbody>

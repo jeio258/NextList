@@ -676,6 +676,72 @@ let lastSave: { ok: boolean; error?: string; at: string } | null = null
 // 否则一次网络抖动就会用出厂默认覆盖线上配置。
 let lastReadError: string | null = null
 
+// settings 内存索引：只在装配 / 落盘时重建。HTML 注入等只读场景直接用它，
+// 不必为了几个 key 再走一次 getDb 装配。
+let cachedSettings: Record<string, any> = {}
+
+const rebuildSettingsIndex = () => {
+  const map: Record<string, any> = {}
+  const list = Array.isArray(memoryDb?.settings) ? memoryDb.settings : []
+  for (const s of list) {
+    if (s && s.key !== undefined) map[String(s.key)] = s.value
+  }
+  cachedSettings = map
+}
+
+// ---- 请求级 revision 记忆 ---------------------------------------------------
+// 同一请求内多次 getDb 只探测一次 revision（KV 一次廉价读 / D1 一次 SELECT）。
+// 作用域用 AsyncLocalStorage 绑到请求的异步上下文，模块级跨请求缓存
+// （memoryDb / cachedRev）保持不变；无作用域的调用点（后台脚本、定时任务）
+// 自动退化为「每次 getDb 探测一次」，与优化前一致。
+type DbRequestScope = {
+  backend: StoreBackend | null
+  revision: Promise<string | null> | null
+}
+
+let asyncLocalStorage: any = null
+let asyncLocalStorageLoading: Promise<any> | null = null
+
+function loadAsyncLocalStorage(): Promise<any> {
+  if (asyncLocalStorageLoading) return asyncLocalStorageLoading
+  asyncLocalStorageLoading = import("node:async_hooks")
+    .then((mod: any) => {
+      if (typeof mod?.AsyncLocalStorage === "function") {
+        asyncLocalStorage = new mod.AsyncLocalStorage()
+      }
+      return asyncLocalStorage
+    })
+    .catch(() => null)
+  return asyncLocalStorageLoading
+}
+
+/** 在请求作用域内执行 fn：同一请求内的 getDb 只探测一次 revision。 */
+export async function runInDbRequestScope<T>(fn: () => Promise<T>): Promise<T> {
+  const als = await loadAsyncLocalStorage()
+  if (!als) return fn()
+  const scope: DbRequestScope = { backend: null, revision: null }
+  return als.run(scope, fn)
+}
+
+function readRevisionOnce(backend: StoreBackend): Promise<string | null> {
+  const als = asyncLocalStorage
+  const scope: DbRequestScope | null = als ? (als.getStore() ?? null) : null
+  if (!scope) return backend.readRevision()
+  if (scope.backend !== backend) {
+    scope.backend = backend
+    scope.revision = null
+  }
+  if (!scope.revision) {
+    const pending = backend.readRevision()
+    scope.revision = pending
+    // 探测失败不缓存，允许同一请求里的后续调用重试
+    pending.catch(() => {
+      if (scope.revision === pending) scope.revision = null
+    })
+  }
+  return scope.revision
+}
+
 const normalizeDb = (db: any) => {
   ensureDefaultSettings(db)
   ensureDefaultStorages(db)
@@ -688,6 +754,7 @@ const adoptDb = (db: DbSnapshot, rev: string) => {
   memoryDb = normalizeDb(db)
   cachedSnapshot = cloneDb(memoryDb)
   cachedRev = rev
+  rebuildSettingsIndex()
   return memoryDb
 }
 
@@ -744,6 +811,7 @@ export function resetDbState() {
   cachedRev = null
   cachedSnapshot = null
   memoryDb = null
+  cachedSettings = {}
 }
 
 export function getLastSaveResult() {
@@ -957,14 +1025,23 @@ const LEGACY_SETTING_MIGRATIONS: Record<string, { from: any[]; to: string }> = {
 
 const ensureDefaultSettings = (db: any) => {
   if (!db) return
-  if (!db.settings) {
+  if (!Array.isArray(db.settings)) {
     db.settings = []
+  }
+  // 一次 Map 索引（O(n)）替代每条默认项都 find 一遍（O(n·m)）
+  const byKey = new Map<any, any>()
+  for (const s of db.settings) {
+    if (!s || s.key === undefined) continue
+    // 与 find 语义一致：重复 key 保留第一条
+    if (!byKey.has(s.key)) byKey.set(s.key, s)
   }
   let modified = false
   for (const defSetting of defaultDb.settings) {
-    const existing = db.settings.find((s: any) => s.key === defSetting.key)
+    const existing = byKey.get(defSetting.key)
     if (!existing) {
-      db.settings.push(JSON.parse(JSON.stringify(defSetting)))
+      const added = JSON.parse(JSON.stringify(defSetting))
+      db.settings.push(added)
+      byKey.set(defSetting.key, added)
       modified = true
       continue
     }
@@ -1009,10 +1086,11 @@ export const getDb = async (envCtx?: any) => {
   const backend = await resolveBackend(envCtx)
   if (backend) {
     try {
-      const rev = await backend.readRevision()
+      const rev = await readRevisionOnce(backend)
       if (memoryDb && rev !== null && rev === cachedRev) {
         lastReadError = null
-        return normalizeDb(memoryDb)
+        // 命中快照：默认项补齐（normalizeDb）只在首次装配 / rev 变化时跑
+        return memoryDb
       }
       const snapshot = await backend.read()
       if (snapshot) {
@@ -1040,7 +1118,7 @@ export const getDb = async (envCtx?: any) => {
   }
 
   if (memoryDb) {
-    return normalizeDb(memoryDb)
+    return memoryDb
   }
 
   // Priority 2: Environment Variable
@@ -1050,19 +1128,46 @@ export const getDb = async (envCtx?: any) => {
     process.env.DATABASE_JSON
   ) {
     try {
-      memoryDb = JSON.parse(process.env.DATABASE_JSON)
-      return normalizeDb(memoryDb)
+      memoryDb = normalizeDb(JSON.parse(process.env.DATABASE_JSON))
+      rebuildSettingsIndex()
+      return memoryDb
     } catch (err) {
       console.error("Failed to parse DATABASE_JSON env variable:", err)
     }
   }
 
   // Priority 3: In-Memory DB
-  memoryDb = JSON.parse(JSON.stringify(defaultDb))
-  ensureDefaultStorages(memoryDb)
-  ensureDefaultShares(memoryDb)
-  ensureDefaultPlugins(memoryDb)
+  memoryDb = normalizeDb(JSON.parse(JSON.stringify(defaultDb)))
+  rebuildSettingsIndex()
   return memoryDb
+}
+
+/**
+ * settings 只读视图（revision + 进程内索引），供 HTML 注入等场景使用：
+ * rev 未变时直接命中内存索引，不触发 getDb 装配；rev 变化才同步一次。
+ */
+export async function getSettingsView(
+  envCtx?: any,
+): Promise<{ rev: string | null; settings: Record<string, any> }> {
+  if (envCtx) {
+    globalEnvCtx = envCtx
+  }
+  const backend = await resolveBackend(envCtx)
+  if (backend) {
+    try {
+      const rev = await readRevisionOnce(backend)
+      if (memoryDb && rev !== null && rev === cachedRev) {
+        return { rev, settings: cachedSettings }
+      }
+    } catch (err: any) {
+      lastReadError = err?.message || String(err)
+      console.error("[DB] settings view revision probe failed:", lastReadError)
+      if (memoryDb) return { rev: cachedRev, settings: cachedSettings }
+    }
+  }
+  // 首次装配或 rev 变化：走一次完整同步（同一请求内 rev 已记住，不会重复探测）
+  await getDb(envCtx)
+  return { rev: cachedRev, settings: cachedSettings }
 }
 
 /** D1 空库时从 KV（新行级布局或旧整对象）一次性导入 */
@@ -1115,6 +1220,7 @@ export const saveDb = async (data: any, envCtx?: any): Promise<SaveResult> => {
     const rev = await backend.write(cachedSnapshot, data)
     cachedSnapshot = cloneDb(data)
     cachedRev = rev
+    rebuildSettingsIndex()
     lastSave = { ok: true, at: new Date().toISOString() }
     return { ok: true, rev }
   } catch (err: any) {
@@ -1275,4 +1381,3 @@ export async function getSettings() {
   }
   return settingsObj
 }
-

@@ -3,6 +3,7 @@
 
 export const chaoxingDriverConfig = {
   name: "ChaoXingGroupDrive",
+  label: "超星小组云盘",
   default_mount_path: "/chaoxing",
   common: [
     {

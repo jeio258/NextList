@@ -17,6 +17,7 @@ import {
   clearOpLogs,
   getOpLogStats,
 } from "../internal/model/oplog"
+import zhDriverLabels from "../../lang/zh-CN/drivers.json"
 
 export const adminRouter = new Hono()
 
@@ -1428,11 +1429,25 @@ const driverConfigs: Record<string, any> = {
   ...portedDriverConfigs,
 }
 
+const driverLabels = ((zhDriverLabels as any).drivers || {}) as Record<
+  string,
+  unknown
+>
+
+function driverLabel(name: string): string {
+  const label = driverLabels[name]
+  return typeof label === "string" && label ? label : name
+}
+
 adminRouter.get("/driver/list", (c) => {
+  const data = Object.keys(driverConfigs).map((name) => ({
+    name,
+    label: driverLabel(name),
+  }))
   return c.json({
     code: 200,
     message: "success",
-    data: driverConfigs,
+    data,
   })
 })
 

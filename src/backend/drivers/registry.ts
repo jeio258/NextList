@@ -93,3 +93,16 @@ export const portedDriverConfigs: Record<string, any> = {
   "139Cloud": cloud139DriverConfig,
   MediaFire: mediafireDriverConfig,
 }
+
+/**
+ * Driver display labels aggregated from each meta.ts `label` field.
+ * The `drivers.<name>` entries in the lang drivers.json files are only a
+ * fallback for drivers without a registry entry/label; this map is the single
+ * source of truth for the admin UI dropdown.
+ */
+export const driverLabels: Record<string, string> = Object.fromEntries(
+  Object.entries(portedDriverConfigs).map(([name, config]: [string, any]) => {
+    const label = typeof config?.label === "string" ? config.label.trim() : ""
+    return [name, label || name]
+  }),
+)

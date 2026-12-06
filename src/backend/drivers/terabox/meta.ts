@@ -3,6 +3,7 @@
 
 export const teraboxDriverConfig = {
   name: "Terabox",
+  label: "Terabox",
   default_mount_path: "/terabox",
   common: [
     {

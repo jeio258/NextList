@@ -2,6 +2,7 @@
 // Ported from: https://github.com/OpenListTeam/OpenList/tree/main/drivers/misskey
 export const misskeyDriverConfig = {
   name: "Misskey",
+  label: "Misskey",
   default_mount_path: "/misskey",
   common: [
     {

@@ -21,23 +21,16 @@
 import { Hono } from "hono"
 import { getDb, saveDb, defaultDb } from "../internal/model/db"
 import {
-  applyImportedPassword,
   setUserPassword,
   staticHash,
   verifyUserPassword,
 } from "../pkg/password"
 import {
   decryptPayload,
-  settingsFromOpenList,
-  usersFromOpenList,
-  metasFromOpenList,
-  normMountPath,
-  normPath,
-  EXCLUDED_SETTING_KEYS,
+  importBackupData,
   type BackupPayload,
 } from "../compat/openlist"
 import {
-  convertImportStorage,
   makeLogEntry,
   type LogCode,
   type LogEntry,
@@ -168,8 +161,11 @@ installRouter.post("/complete", async (c) => {
   installInFlight = true
   try {
     const log: LogEntry[] = []
-    const push = (type: LogEntry["type"], code: LogCode, params: LogParams = {}) =>
-      log.push(makeLogEntry(type, code, params))
+    const push = (
+      type: LogEntry["type"],
+      code: LogCode,
+      params: LogParams = {},
+    ) => log.push(makeLogEntry(type, code, params))
     const counts = { settings: 0, users: 0, storages: 0, metas: 0, shares: 0 }
 
     // 深拷贝后修改：导入中途失败不会污染内存中的当前数据库
@@ -215,145 +211,22 @@ installRouter.post("/complete", async (c) => {
           ["admin", "guest"].includes(String(u?.username || "").toLowerCase()),
         )
 
-        // ---- 1. settings ----
-        const incomingSettings: any[] = Array.isArray(data.settings)
-          ? data.settings
-          : []
-        const settings = isNextlistFormat
-          ? incomingSettings.filter(
-              (s) => s && s.key && !EXCLUDED_SETTING_KEYS.includes(s.key),
-            )
-          : settingsFromOpenList(incomingSettings, defaultDb.settings)
-        if (!db.settings) db.settings = []
-        for (const item of settings) {
-          const idx = db.settings.findIndex((s: any) => s.key === item.key)
-          if (idx !== -1) {
-            db.settings[idx].value = item.value
-          } else {
-            db.settings.push(item)
-          }
-          counts.settings++
-        }
-        if (counts.settings)
-          push("success", "settings_applied", { count: counts.settings })
-        else push("info", "no_settings")
-
-        // ---- 2. users（仅普通用户；口令不可迁移，需安装后重置）----
-        for (const u of usersFromOpenList(incomingUsers)) {
-          if (db.users.some((x: any) => x.username === u.username)) {
-            push("info", "user_skipped", { username: u.username })
-            continue
-          }
-          const maxId = db.users.reduce(
-            (m: number, x: any) => Math.max(m, x.id || 0),
-            0,
-          )
-          const pu: any = {
-            id: maxId + 1,
-            username: u.username,
-            password: "",
-            salt: "",
-            role: 0,
-            permission: u.permission ?? 0,
-            base_path: u.base_path || "/",
-            disabled: !!u.disabled,
-            sso_id: u.sso_id || "",
-            allow_ldap: !!u.allow_ldap,
-            pwd_update_at: new Date().toISOString(),
-          }
-          // 备份里的 password 已是哈希：原样保留（含 salt），不重复哈希
-          if (!applyImportedPassword(pu, u)) {
-            await setUserPassword(pu, "123456")
-          }
-          db.users.push(pu)
-          counts.users++
-          push("success", "user_created", { username: u.username })
-        }
-        if (!incomingUsers.length) push("info", "no_users")
-
-        // ---- 3. storages ----
-        const storages: any[] = Array.isArray(data.storages)
-          ? data.storages
-          : []
-        if (!db.storages) db.storages = []
-        for (const st of storages) {
-          const mountPath = normMountPath(st.mount_path || "")
-          if (!mountPath || mountPath === "/" || !st.driver) {
-            push("error", "storage_invalid", { path: st.mount_path })
-            continue
-          }
-          try {
-            const { storage: converted, supported } = convertImportStorage(st)
-            if (
-              db.storages.some(
-                (s: any) => normMountPath(s.mount_path) === mountPath,
-              )
-            ) {
-              push("info", "storage_skipped", { path: mountPath })
-              continue
-            }
-            const id = db.storages.length
-              ? Math.max(...db.storages.map((s: any) => s.id || 0)) + 1
-              : 1
-            db.storages.push({
-              ...converted,
-              id,
-              mount_path: mountPath,
-              modified: new Date().toISOString(),
-            })
-            counts.storages++
-            push(
-              supported ? "success" : "info",
-              supported ? "storage_imported" : "unsupported_driver",
-              { path: mountPath, driver: st.driver },
-            )
-          } catch (e: any) {
-            push("error", "storage_failed", {
-              path: mountPath,
-              error: e.message,
-            })
-          }
-        }
-        if (!storages.length) push("info", "no_storages")
-
-        // ---- 4. metas ----
-        const metas = metasFromOpenList(
-          Array.isArray(data.metas) ? data.metas : [],
+        await importBackupData(
+          db,
+          data,
+          {
+            format: isNextlistFormat ? "nextlist" : "openlist",
+            defaultSettings: defaultDb.settings,
+            override: false,
+            strict: true,
+            aggregateSettings: true,
+            emptyUsersCode: "no_users",
+            emptyUsersByIncoming: true,
+            rawInvalidStoragePath: true,
+          },
+          counts,
+          push,
         )
-        if (!db.metas) db.metas = []
-        for (const m of metas) {
-          const path = normPath(m.path || "")
-          if (!path || path === "/") {
-            push("error", "meta_invalid", { path: m.path })
-            continue
-          }
-          if (db.metas.some((x: any) => normPath(x.path) === path)) {
-            push("info", "meta_skipped", { path })
-            continue
-          }
-          const id = db.metas.length
-            ? Math.max(...db.metas.map((x: any) => x.id || 0)) + 1
-            : 1
-          db.metas.push({ ...m, id, path })
-          counts.metas++
-          push("success", "meta_created", { path })
-        }
-        if (!metas.length) push("info", "no_metas")
-
-        // ---- 5. shares（仅原生备份携带）----
-        const shares: any[] = Array.isArray(data.shares) ? data.shares : []
-        if (shares.length && isNextlistFormat) {
-          if (!db.shares) db.shares = []
-          for (const s of shares) {
-            if (!s?.id || db.shares.some((x: any) => x.id === s.id)) {
-              push("info", "share_skipped", { id: s?.id })
-              continue
-            }
-            db.shares.push(s)
-            counts.shares++
-            push("success", "share_created", { id: s.id })
-          }
-        }
       } catch (e: any) {
         return c.json(
           {

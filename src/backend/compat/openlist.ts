@@ -29,11 +29,15 @@
  *                          produced/consumed by the OpenList & NextList web
  *                          UIs so encrypted files stay interchangeable)
  *
- * Everything in this module is pure data transformation (no Hono, no Node
- * APIs) so it also runs on edge runtimes (Cloudflare Workers / EdgeOne).
+ * Conversion helpers are pure data transformations (no Hono, no Node APIs)
+ * so they also run on edge runtimes (Cloudflare Workers / EdgeOne). The
+ * backup import orchestration at the bottom (`importBackupData`) mutates the
+ * caller's db snapshot but performs no I/O of its own — callers own
+ * getDb/saveDb and the HTTP response shape.
  */
 
 import crypto from "crypto-js"
+import { applyImportedPassword, setUserPassword } from "../pkg/password"
 
 // ---------------------------------------------------------------------------
 // Driver name mapping
@@ -370,6 +374,39 @@ export function storageFromOpenList(
           st.remark ?? ""
         }`.trim(),
   }
+}
+
+/**
+ * Convert an incoming storage row (OpenList canonical name or NextList
+ * native name) into NextList's storage shape. Tolerant of both formats:
+ * exact OpenList names are mapped & field-renamed, NextList-native names
+ * (e.g. from a raw NextList backup) are kept as-is.
+ */
+export function convertImportStorage(st: any): {
+  storage: any
+  supported: boolean
+} {
+  const nextlistDriver = toNextListDriverName(String(st.driver || ""))
+  if (nextlistDriver) {
+    return { storage: storageFromOpenList(st, true), supported: true }
+  }
+  // NextList-native driver (raw NextList backup) — keep addition verbatim.
+  if (normDriverName(st.driver) === "local") {
+    return {
+      storage: {
+        ...st,
+        mount_path: normMountPath(st.mount_path),
+        addition: JSON.stringify(parseAddition(st.addition)),
+        status: "work",
+      },
+      supported: true,
+    }
+  }
+  if (isDriverSupportedByNextList(String(st.driver || ""))) {
+    // Covered above; kept for safety with future table changes.
+    return { storage: storageFromOpenList(st, true), supported: true }
+  }
+  return { storage: storageFromOpenList(st, false), supported: false }
 }
 
 // ---------------------------------------------------------------------------
@@ -757,5 +794,362 @@ export function assembleExport(
     storages: (db.storages || []).map(storageToOpenList),
     metas: metasToOpenList(db.metas || []),
     shares: [],
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Backup import orchestration — shared by /api/admin/import and /install/complete
+// ---------------------------------------------------------------------------
+
+/** Structured log vocabulary of the backup import flow (backup.log.<code>). */
+export type BackupLogType = "success" | "error" | "info"
+export type BackupLogParams = Record<string, any>
+export type BackupLogCode =
+  | "setting_applied"
+  | "setting_created"
+  | "setting_failed"
+  | "settings_applied"
+  | "no_settings"
+  | "user_created"
+  | "user_updated"
+  | "user_skipped"
+  | "user_failed"
+  | "no_users"
+  | "no_importable_users"
+  | "storage_imported"
+  | "unsupported_driver"
+  | "storage_updated"
+  | "storage_skipped"
+  | "storage_invalid"
+  | "storage_failed"
+  | "no_storages"
+  | "meta_created"
+  | "meta_updated"
+  | "meta_skipped"
+  | "meta_invalid"
+  | "meta_failed"
+  | "no_metas"
+  | "share_created"
+  | "share_skipped"
+  | "share_failed"
+  | "shares_not_importable"
+  | "done"
+
+/** Counters the caller exposes in its HTTP response (skipped/failed optional). */
+export interface BackupImportCounts {
+  settings: number
+  users: number
+  storages: number
+  metas: number
+  shares: number
+  skipped?: number
+  failed?: number
+}
+
+/**
+ * Call-site policy. Defaults reproduce the admin `/api/admin/import` flow;
+ * the install wizard overrides the flags where its observable behavior differs.
+ */
+export interface BackupImportOptions {
+  format: "openlist" | "nextlist"
+  /** NextList's own settings table — drives OpenList-key filtering. */
+  defaultSettings: any[]
+  /** Overwrite existing users/storages/metas; settings always take the backup value. */
+  override?: boolean
+  /** Re-throw item errors for settings/users/metas/shares (install wizard); default logs and continues. */
+  strict?: boolean
+  /** Emit one aggregate `settings_applied` instead of per-key logs (install wizard). */
+  aggregateSettings?: boolean
+  /** Log code when no users are imported; default `no_importable_users`. */
+  emptyUsersCode?: "no_importable_users" | "no_users"
+  /** Test emptiness against the raw users array (install wizard) instead of importable users. */
+  emptyUsersByIncoming?: boolean
+  /** Log `storage_invalid` with the raw mount_path (install wizard) instead of the normalized one. */
+  rawInvalidStoragePath?: boolean
+  /** Log `shares_not_importable` for non-NextList payloads carrying shares (admin import). */
+  logUnimportableShares?: boolean
+}
+
+export type BackupImportLogPush = (
+  type: BackupLogType,
+  code: BackupLogCode,
+  params?: BackupLogParams,
+) => void
+
+function bumpFailed(counts: BackupImportCounts) {
+  if (counts.failed !== undefined) counts.failed++
+}
+
+function bumpSkipped(counts: BackupImportCounts) {
+  if (counts.skipped !== undefined) counts.skipped++
+}
+
+/**
+ * Import settings/users/storages/metas/shares from a decrypted backup payload
+ * into `db` (mutated in place), pushing structured log entries and updating the
+ * caller-provided counters. Callers keep their own getDb/saveDb/rollback and
+ * response envelope so the two entry points stay byte-compatible.
+ */
+export async function importBackupData(
+  db: any,
+  data: BackupPayload,
+  options: BackupImportOptions,
+  counts: BackupImportCounts,
+  push: BackupImportLogPush,
+): Promise<void> {
+  if (!db.settings) db.settings = []
+  if (!db.users) db.users = []
+  if (!db.storages) db.storages = []
+  if (!db.metas) db.metas = []
+
+  // 1. settings — OpenList format: filter to keys NextList knows and re-map
+  //    groups; nextlist format: apply raw (minus secret keys).
+  const incomingSettings: any[] = Array.isArray(data.settings)
+    ? data.settings
+    : []
+  const settings =
+    options.format === "nextlist"
+      ? incomingSettings.filter(
+          (s) => s && s.key && !EXCLUDED_SETTING_KEYS.includes(s.key),
+        )
+      : settingsFromOpenList(incomingSettings, options.defaultSettings)
+  const applySetting = (item: any) => {
+    const idx = db.settings.findIndex((s: any) => s.key === item.key)
+    if (idx !== -1) {
+      if (options.override || db.settings[idx].value !== item.value) {
+        db.settings[idx].value = item.value
+      }
+      counts.settings++
+      if (!options.aggregateSettings) {
+        push("success", "setting_applied", { key: item.key })
+      }
+    } else {
+      db.settings.push(item)
+      counts.settings++
+      if (!options.aggregateSettings) {
+        push("success", "setting_created", { key: item.key })
+      }
+    }
+  }
+  for (const item of settings) {
+    if (options.strict) {
+      applySetting(item)
+      continue
+    }
+    try {
+      applySetting(item)
+    } catch (e: any) {
+      bumpFailed(counts)
+      push("error", "setting_failed", { key: item.key, error: e.message })
+    }
+  }
+  if (options.aggregateSettings) {
+    if (counts.settings) {
+      push("success", "settings_applied", { count: counts.settings })
+    } else {
+      push("info", "no_settings")
+    }
+  } else if (!settings.length) {
+    push("info", "no_settings")
+  }
+
+  // 2. users — general users only; passwords are never portable so a fresh
+  //    import gets the NextList default password (123456).
+  const incomingUsers: any[] = Array.isArray(data.users) ? data.users : []
+  const users = usersFromOpenList(incomingUsers)
+  const importUser = async (u: any) => {
+    const exists = db.users.find((x: any) => x.username === u.username)
+    if (!exists) {
+      const maxId = db.users.reduce(
+        (m: number, x: any) => Math.max(m, x.id || 0),
+        0,
+      )
+      const pu: any = {
+        id: maxId + 1,
+        username: u.username,
+        password: "",
+        salt: "",
+        role: 0,
+        permission: u.permission ?? 0,
+        base_path: u.base_path || "/",
+        disabled: !!u.disabled,
+        sso_id: u.sso_id || "",
+        allow_ldap: !!u.allow_ldap,
+        pwd_update_at: new Date().toISOString(),
+      }
+      // 备份里的 password 已是哈希：原样保留（含 salt），
+      // 不能再次哈希，否则导入用户将永远无法用原密码登录。
+      if (!applyImportedPassword(pu, u)) {
+        await setUserPassword(pu, "123456")
+      }
+      db.users.push(pu)
+      counts.users++
+      push("success", "user_created", { username: u.username })
+    } else if (options.override) {
+      exists.base_path = u.base_path || exists.base_path
+      exists.permission = u.permission ?? exists.permission
+      exists.disabled = !!u.disabled
+      exists.sso_id = u.sso_id || exists.sso_id
+      counts.users++
+      push("success", "user_updated", { username: u.username })
+    } else {
+      bumpSkipped(counts)
+      push("info", "user_skipped", { username: u.username })
+    }
+  }
+  for (const u of users) {
+    if (options.strict) {
+      await importUser(u)
+      continue
+    }
+    try {
+      await importUser(u)
+    } catch (e: any) {
+      bumpFailed(counts)
+      push("error", "user_failed", {
+        username: u.username,
+        error: e.message,
+      })
+    }
+  }
+  const noUsers = options.emptyUsersByIncoming
+    ? !incomingUsers.length
+    : !users.length
+  if (noUsers) push("info", options.emptyUsersCode || "no_importable_users")
+
+  // 3. storages — driver name + addition field normalization, mount path
+  //    dedupe. Unsupported drivers are kept disabled so nothing is lost and
+  //    the entry can be exported back to OpenList.
+  const storages: any[] = Array.isArray(data.storages) ? data.storages : []
+  for (const st of storages) {
+    const mountPath = normMountPath(st.mount_path || "")
+    if (!mountPath || mountPath === "/" || !st.driver) {
+      bumpFailed(counts)
+      push("error", "storage_invalid", {
+        path: options.rawInvalidStoragePath
+          ? st.mount_path
+          : mountPath || st.mount_path,
+      })
+      continue
+    }
+    try {
+      const { storage: converted, supported } = convertImportStorage(st)
+      const existing = db.storages.find(
+        (s: any) => normMountPath(s.mount_path) === mountPath,
+      )
+      if (!existing) {
+        const id = db.storages.length
+          ? Math.max(...db.storages.map((s: any) => s.id || 0)) + 1
+          : 1
+        db.storages.push({
+          ...converted,
+          id,
+          mount_path: mountPath,
+          modified: new Date().toISOString(),
+        })
+        counts.storages++
+        push(
+          supported ? "success" : "info",
+          supported ? "storage_imported" : "unsupported_driver",
+          { path: mountPath, driver: st.driver },
+        )
+      } else if (options.override) {
+        db.storages[db.storages.indexOf(existing)] = {
+          ...existing,
+          ...converted,
+          id: existing.id,
+          mount_path: existing.mount_path,
+          modified: new Date().toISOString(),
+        }
+        counts.storages++
+        push("success", "storage_updated", { path: mountPath })
+      } else {
+        bumpSkipped(counts)
+        push("info", "storage_skipped", { path: mountPath })
+      }
+    } catch (e: any) {
+      bumpFailed(counts)
+      push("error", "storage_failed", {
+        path: mountPath,
+        error: e.message,
+      })
+    }
+  }
+  if (!storages.length) push("info", "no_storages")
+
+  // 4. metas — field names are identical on both sides.
+  const metas = metasFromOpenList(Array.isArray(data.metas) ? data.metas : [])
+  const importMeta = (m: any) => {
+    const path = normPath(m.path || "")
+    if (!path || path === "/") {
+      bumpFailed(counts)
+      push("error", "meta_invalid", { path: m.path })
+      return
+    }
+    const exists = db.metas.find((x: any) => normPath(x.path) === path)
+    if (!exists) {
+      const id = db.metas.length
+        ? Math.max(...db.metas.map((x: any) => x.id || 0)) + 1
+        : 1
+      db.metas.push({ ...m, id, path })
+      counts.metas++
+      push("success", "meta_created", { path })
+    } else if (options.override) {
+      db.metas[db.metas.indexOf(exists)] = {
+        ...exists,
+        ...m,
+        id: exists.id,
+        path: exists.path,
+      }
+      counts.metas++
+      push("success", "meta_updated", { path })
+    } else {
+      bumpSkipped(counts)
+      push("info", "meta_skipped", { path })
+    }
+  }
+  for (const m of metas) {
+    if (options.strict) {
+      importMeta(m)
+      continue
+    }
+    try {
+      importMeta(m)
+    } catch (e: any) {
+      bumpFailed(counts)
+      push("error", "meta_failed", { path: m.path, error: e.message })
+    }
+  }
+  if (!metas.length) push("info", "no_metas")
+
+  // 5. shares — NextList-specific; only raw nextlist-format files carry them
+  //    (OpenList has no equivalent object).
+  const shares: any[] = Array.isArray(data.shares) ? data.shares : []
+  if (shares.length && options.format === "nextlist") {
+    if (!db.shares) db.shares = []
+    const importShare = (s: any) => {
+      if (!s?.id || db.shares.find((x: any) => x.id === s.id)) {
+        bumpSkipped(counts)
+        push("info", "share_skipped", { id: s?.id })
+        return
+      }
+      db.shares.push(s)
+      counts.shares++
+      push("success", "share_created", { id: s.id })
+    }
+    for (const s of shares) {
+      if (options.strict) {
+        importShare(s)
+        continue
+      }
+      try {
+        importShare(s)
+      } catch (e: any) {
+        bumpFailed(counts)
+        push("error", "share_failed", { id: s?.id, error: e.message })
+      }
+    }
+  } else if (shares.length && options.logUnimportableShares) {
+    push("info", "shares_not_importable", { count: shares.length })
   }
 }

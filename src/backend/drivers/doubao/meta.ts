@@ -3,6 +3,7 @@
 
 export const doubaoDriverConfig = {
   name: "Doubao",
+  label: "豆包",
   default_mount_path: "/doubao",
   common: [
     {

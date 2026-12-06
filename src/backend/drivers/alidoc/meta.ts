@@ -8,6 +8,7 @@
 
 export const aliDocDriverConfig = {
   name: "AliDoc",
+  label: "阿里文档",
   default_mount_path: "/alidoc",
   common: [
     {

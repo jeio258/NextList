@@ -58,7 +58,7 @@ let dirty = false
 let lastFlushAt = 0
 // 需要落盘的 id（D1/KV 都只写这些，避免每次整表重写）
 const dirtyIds = new Set<string>()
-let oplogTableReady = false
+const readyOplogD1 = new WeakSet<object>()
 // 内存环形裁剪掉条目后才需要执行 D1 的 DELETE 裁剪，避免每次写都跑子查询
 let needsPrune = false
 
@@ -79,13 +79,13 @@ function d1Of(env?: any): any | null {
 }
 
 async function ensureOplogTable(d1: any): Promise<void> {
-  if (oplogTableReady) return
+  if (readyOplogD1.has(d1)) return
   await d1
     .prepare(
       `CREATE TABLE IF NOT EXISTS ${OPLOG_TABLE} (id TEXT PRIMARY KEY, ts TEXT NOT NULL, doc TEXT NOT NULL)`,
     )
     .run()
-  oplogTableReady = true
+  readyOplogD1.add(d1)
 }
 
 async function loadFromStore(env?: any): Promise<OpLogEntry[]> {
@@ -94,7 +94,8 @@ async function loadFromStore(env?: any): Promise<OpLogEntry[]> {
     try {
       await ensureOplogTable(d1)
       const res = await d1
-        .prepare(`SELECT doc FROM ${OPLOG_TABLE} ORDER BY ts ASC`)
+        .prepare(`SELECT doc FROM ${OPLOG_TABLE} ORDER BY ts DESC LIMIT ?`)
+        .bind(MAX_ENTRIES)
         .all()
       return (res?.results || [])
         .map((row: any) => {
@@ -104,7 +105,8 @@ async function loadFromStore(env?: any): Promise<OpLogEntry[]> {
             return null
           }
         })
-        .filter(Boolean) as OpLogEntry[]
+        .filter(Boolean)
+        .reverse() as OpLogEntry[]
     } catch (err) {
       console.warn("[OpLog] D1 load failed:", err)
       return []
@@ -262,13 +264,144 @@ export interface OpLogQueryFilters {
   per_page?: number
 }
 
+const MAX_PER_PAGE = 200
+const DEFAULT_PER_PAGE = 30
+
+function normalizePaging(filters: OpLogQueryFilters): {
+  page: number
+  perPage: number
+} {
+  const page = Math.max(1, parseInt(String(filters.page)) || 1)
+  const perPage = Math.min(
+    MAX_PER_PAGE,
+    Math.max(1, parseInt(String(filters.per_page)) || DEFAULT_PER_PAGE),
+  )
+  return { page, perPage }
+}
+
+function todayStartIso(): string {
+  const todayStart = new Date()
+  todayStart.setHours(0, 0, 0, 0)
+  return todayStart.toISOString()
+}
+
+function parseDocs(rows: any[]): OpLogEntry[] {
+  const out: OpLogEntry[] = []
+  for (const row of rows) {
+    try {
+      out.push(JSON.parse(row.doc) as OpLogEntry)
+    } catch {
+      // 单行损坏不应让整页查询失败
+    }
+  }
+  return out
+}
+
+function buildD1Where(filters: OpLogQueryFilters): {
+  clause: string
+  bindings: any[]
+} {
+  const conditions: string[] = []
+  const bindings: any[] = []
+  if (filters.username) {
+    conditions.push("lower(json_extract(l.doc, '$.username')) = ?")
+    bindings.push(filters.username.toLowerCase())
+  }
+  if (filters.action) {
+    conditions.push("lower(json_extract(l.doc, '$.action')) = ?")
+    bindings.push(filters.action.toLowerCase())
+  }
+  if (filters.keyword) {
+    conditions.push(
+      "(EXISTS (SELECT 1 FROM json_each(l.doc, '$.paths') AS p WHERE instr(lower(CAST(p.value AS TEXT)), ?) > 0) OR instr(lower(COALESCE(json_extract(l.doc, '$.error'), '')), ?) > 0)",
+    )
+    const kw = filters.keyword.toLowerCase()
+    bindings.push(kw, kw)
+  }
+  if (filters.success !== undefined && filters.success !== null) {
+    conditions.push("json_extract(l.doc, '$.success') = ?")
+    bindings.push(filters.success ? 1 : 0)
+  }
+  if (filters.start_time) {
+    conditions.push("l.ts >= ?")
+    bindings.push(filters.start_time)
+  }
+  if (filters.end_time) {
+    conditions.push("l.ts <= ?")
+    bindings.push(filters.end_time)
+  }
+  return {
+    clause: conditions.length ? `WHERE ${conditions.join(" AND ")}` : "",
+    bindings,
+  }
+}
+
+async function queryD1OpLogs(
+  d1: any,
+  filters: OpLogQueryFilters,
+): Promise<{ content: OpLogEntry[]; total: number }> {
+  await ensureOplogTable(d1)
+  const { page, perPage } = normalizePaging(filters)
+  const { clause, bindings } = buildD1Where(filters)
+  const countRow = await d1
+    .prepare(`SELECT COUNT(*) AS total FROM ${OPLOG_TABLE} l ${clause}`)
+    .bind(...bindings)
+    .first()
+  const rows = await d1
+    .prepare(
+      `SELECT l.doc FROM ${OPLOG_TABLE} l ${clause} ORDER BY l.ts DESC LIMIT ? OFFSET ?`,
+    )
+    .bind(...bindings, perPage, (page - 1) * perPage)
+    .all()
+  return {
+    content: parseDocs(rows?.results || []),
+    total: Number(countRow?.total ?? 0),
+  }
+}
+
+async function statsD1OpLogs(d1: any): Promise<{
+  total: number
+  today: number
+  failed: number
+  unique_users: number
+}> {
+  await ensureOplogTable(d1)
+  const row = await d1
+    .prepare(
+      `SELECT
+         COUNT(*) AS total,
+         COUNT(CASE WHEN ts >= ? THEN 1 END) AS today,
+         COUNT(CASE WHEN json_extract(doc, '$.success') = 0 THEN 1 END) AS failed,
+         COUNT(DISTINCT json_extract(doc, '$.username')) AS unique_users
+       FROM ${OPLOG_TABLE}`,
+    )
+    .bind(todayStartIso())
+    .first()
+  return {
+    total: Number(row?.total ?? 0),
+    today: Number(row?.today ?? 0),
+    failed: Number(row?.failed ?? 0),
+    unique_users: Number(row?.unique_users ?? 0),
+  }
+}
+
 /**
- * 查询操作日志（内存缓存，最新在前），支持筛选 + 分页
+ * 查询操作日志（最新在前），支持筛选 + 分页。
+ * 有 D1 时直接在表上分页查询；只有无 D1 时才走进程内缓存。
  */
 export async function queryOpLogs(
   filters: OpLogQueryFilters = {},
   env?: any,
 ): Promise<{ content: OpLogEntry[]; total: number }> {
+  const d1 = d1Of(env)
+  if (d1) {
+    try {
+      return await queryD1OpLogs(d1, filters)
+    } catch (err) {
+      console.warn("[OpLog] D1 query failed:", err)
+    }
+  }
+
   await ensureOpLogsLoaded(env)
   let results = [...memoryLogs]
 
@@ -304,11 +437,7 @@ export async function queryOpLogs(
   )
 
   const total = results.length
-  const page = Math.max(1, parseInt(String(filters.page)) || 1)
-  const perPage = Math.min(
-    200,
-    Math.max(1, parseInt(String(filters.per_page)) || 30),
-  )
+  const { page, perPage } = normalizePaging(filters)
   const start = (page - 1) * perPage
   return { content: results.slice(start, start + perPage), total }
 }
@@ -329,10 +458,17 @@ export async function getOpLogStats(env?: any): Promise<{
   failed: number
   unique_users: number
 }> {
+  const d1 = d1Of(env)
+  if (d1) {
+    try {
+      return await statsD1OpLogs(d1)
+    } catch (err) {
+      console.warn("[OpLog] D1 stats failed:", err)
+    }
+  }
+
   await ensureOpLogsLoaded(env)
-  const todayStart = new Date()
-  todayStart.setHours(0, 0, 0, 0)
-  const todayStr = todayStart.toISOString()
+  const todayStr = todayStartIso()
   return {
     total: memoryLogs.length,
     today: memoryLogs.filter((l) => l.timestamp >= todayStr).length,

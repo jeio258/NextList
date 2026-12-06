@@ -1,6 +1,7 @@
 // 管理界面表单：绑定式 R2（与 S3 驱动的区别是不用 endpoint/AK/SK）
 export const r2BindingDriverConfig = {
   name: "R2Binding",
+  label: "R2 存储桶（绑定）",
   config: {
     name: "R2Binding",
     local_sort: true,

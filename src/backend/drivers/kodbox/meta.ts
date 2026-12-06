@@ -3,6 +3,7 @@
 
 export const kodboxDriverConfig = {
   name: "KodBox",
+  label: "KodBox",
   default_mount_path: "/kodbox",
   common: [
     {

@@ -5,6 +5,7 @@
 
 export const cnbReleasesDriverConfig = {
   name: "CnbReleases",
+  label: "CnbReleases",
   default_mount_path: "/cnbreleases",
   common: [
     {

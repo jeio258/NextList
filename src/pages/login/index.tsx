@@ -11,7 +11,7 @@ import {
   VStack,
   Checkbox,
 } from "@hope-ui/solid"
-import { createMemo, createSignal, onMount, Show } from "solid-js"
+import { createMemo, createSignal, Show } from "solid-js"
 import { SwitchColorMode, SwitchLanguageWhite } from "~/components"
 import { useLoading, useT, useTitle, useRouter } from "~/hooks"
 import {
@@ -25,7 +25,7 @@ import {
 import { Resp } from "~/types"
 import LoginBg from "./LoginBg"
 import { createStorageSignal } from "@solid-primitives/storage"
-import { getSetting, getSettingBool } from "~/store"
+import { getSetting, getSettingBool, guestEnabled } from "~/store"
 import { SSOLogin } from "./SSOLogin"
 
 const Login = () => {
@@ -115,14 +115,9 @@ const Login = () => {
     setUseLdap(true)
   }
 
-  // "Browse as guest" is only offered while the guest account is enabled.
-  const [guestEnabled, setGuestEnabled] = createSignal(true)
-  onMount(async () => {
-    const resp = (await r.get("/public/guest")) as Resp<{ enabled: boolean }>
-    if (resp && resp.code === 200) {
-      setGuestEnabled(!!resp.data?.enabled)
-    }
-  })
+  // 访客开关来自首屏 /public/bootstrap（App 已写入 store），
+  // 未知（bootstrap 失败）时沿用旧的「展示访客入口」fallback。
+  const guestAllowed = () => guestEnabled() !== false
 
   return (
     <Center zIndex="$docked" w="$full" h="100vh">
@@ -232,7 +227,7 @@ const Login = () => {
             {ldapLoginTips}
           </Checkbox>
         </Show>
-        <Show when={guestEnabled()}>
+        <Show when={guestAllowed()}>
           <Button
             w="$full"
             colorScheme="accent"

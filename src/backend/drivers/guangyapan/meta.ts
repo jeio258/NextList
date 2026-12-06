@@ -3,6 +3,7 @@
 
 export const guangyapanDriverConfig = {
   name: "GuangYaPan",
+  label: "GuangYaPan",
   default_mount_path: "/guangyapan",
   common: [
     {

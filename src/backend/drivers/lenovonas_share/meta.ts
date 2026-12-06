@@ -3,6 +3,7 @@
 
 export const lenovoNasShareDriverConfig = {
   name: "LenovoNasShare",
+  label: "联想 NAS 分享",
   default_mount_path: "/lenovonas_share",
   common: [
     {

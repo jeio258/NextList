@@ -2,7 +2,11 @@ import { Hono } from "hono"
 import { setupRouter } from "./server/router"
 import { rawRouter } from "./server/raw"
 import { webdavRouter } from "./server/webdav"
-import { getSettings, setEnvCtx } from "./internal/model/db"
+import {
+  getSettingsView,
+  runInDbRequestScope,
+  setEnvCtx,
+} from "./internal/model/db"
 
 const app = new Hono()
 
@@ -15,32 +19,23 @@ export function setSpaFallbackHtml(html: string) {
 }
 
 // 站点设置里的"自定义头部/自定义脚本"（customize_head / customize_body）。
-// SPA 由 ASSETS/KV 直出，注入只能发生在服务端这一层；按注入内容的哈希缓存，
-// 设置不变时只有一次字符串比较，不额外读盘、不额外占 CPU。
-let indexTemplate: string | null = null
+// SPA 由 ASSETS/KV 直出，注入只能发生在服务端这一层。
+// 缓存键 = (revision + 模板)：rev 未变时同一份模板只拼装一次；settings 取自
+// db.ts 的内存索引，命中缓存不触发 getDb 装配。
 let composedIndex: { key: string; html: string } | null = null
 
 export function resetCustomHtmlCache() {
   composedIndex = null
 }
 
-async function composeIndexHtml(template: string): Promise<string> {
-  if (indexTemplate !== template) {
-    indexTemplate = template
-    composedIndex = null
-  }
-  let head = ""
-  let body = ""
-  try {
-    const settings = (await getSettings()) || {}
-    head = String(settings.customize_head || "").trim()
-    body = String(settings.customize_body || "").trim()
-  } catch {
-    // 读设置失败时按无自定义内容处理
-  }
-  const key = `${head}\u0000${body}`
+/** 导出仅供测试：注入缓存行为需要直接验证 */
+export async function composeIndexHtml(template: string): Promise<string> {
+  const view = await getSettingsView()
+  const key = `${view.rev ?? "none"}\u0000${template}`
   if (composedIndex?.key === key) return composedIndex.html
 
+  const head = String(view.settings.customize_head ?? "").trim()
+  const body = String(view.settings.customize_body ?? "").trim()
   let html = template
   if (head) html = html.replace(/<\/head>/i, `${head}\n</head>`)
   if (body) html = html.replace(/<\/body>/i, `${body}\n</body>`)
@@ -55,8 +50,11 @@ app.use("*", async (c, next) => {
   // 网盘账号密码与 access_token 无法从 KV 持久化读取）
   setEnvCtx(c.env)
   console.log(`[Backend] ${c.req.method} ${c.req.path}`)
-  await next()
-  console.log(`[Backend] ${c.res.status} (${Date.now() - start}ms)`)
+  // 请求级 db 作用域：同一请求内多次 getDb 只探测一次 backend revision
+  await runInDbRequestScope(async () => {
+    await next()
+    console.log(`[Backend] ${c.res.status} (${Date.now() - start}ms)`)
+  })
 })
 
 // 在 Serverless 环境中，所有逻辑都是无状态的且由请求触发。

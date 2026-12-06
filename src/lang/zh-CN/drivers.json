@@ -1716,7 +1716,16 @@
     "cloudflare_imgbed": "Cloudflare 图床",
     "BaiduNetdisk": "百度网盘",
     "115Open": "115 Open",
-    "R2Binding": "R2 存储桶（绑定）"
+    "R2Binding": "R2 存储桶（绑定）",
+    "AListV3": "AListV3",
+    "CnbReleases": "CnbReleases",
+    "GitHubReleases": "GitHubReleases",
+    "CloudflareImgBed": "Cloudflare 图床",
+    "CloudreveV4": "CloudreveV4",
+    "BunnyStorage": "BunnyStorage",
+    "OnedriveSharelink": "OneDrive 分享链接",
+    "GuangYaPan": "GuangYaPan",
+    "139Cloud": "139 云盘"
   },
   "BaiduNetdisk": {
     "access_token": "访问令牌",

@@ -5,6 +5,7 @@ export const bunnyStorageDriverConfig = {
   // Go Config().Name is "Bunny Storage"; single-token name per NextList
   // driver naming conventions (matches cnb_releases handling).
   name: "BunnyStorage",
+  label: "BunnyStorage",
   default_mount_path: "/bunny",
   common: [
     {

@@ -1,8 +1,8 @@
 import { createSignal, JSXElement, Match, onMount, Switch } from "solid-js"
 import { Error, FullScreenLoading } from "~/components"
 import { useFetch, useT } from "~/hooks"
-import { Me, setMe } from "~/store"
-import { PResp, Resp } from "~/types"
+import { guestEnabled, Me, setMe } from "~/store"
+import { PResp } from "~/types"
 import { r, handleResp, handleRespWithoutAuthAndNotify, bus } from "~/utils"
 
 const MustUser = (props: { children: JSXElement }) => {
@@ -36,11 +36,9 @@ const UserOrGuest = (props: { children: JSXElement; forceLogin?: boolean }) => {
       // - enabled  → keep the current guest fallback (browse without login)
       // - disabled → redirect to the login page
       if (props.forceLogin) {
-        const resp = (await r.get("/public/guest")) as Resp<{
-          enabled: boolean
-        }>
-        const guestEnabled = resp?.code === 200 && !!resp.data?.enabled
-        if (!guestEnabled) {
+        // 访客开关来自首屏 /public/bootstrap（App 已写入 store）。
+        // 仅在明确下发 false 时跳登录；未知（bootstrap 失败）沿用允许访客。
+        if (guestEnabled() === false) {
           setLoginRequired(true)
           bus.emit(
             "to",

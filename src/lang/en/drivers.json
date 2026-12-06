@@ -1719,7 +1719,16 @@
     "cloudflare_imgbed": "Cloudflare imgbed",
     "BaiduNetdisk": "BaiduNetdisk",
     "115Open": "115Open",
-    "R2Binding": "R2 bucket (binding)"
+    "R2Binding": "R2 bucket (binding)",
+    "AListV3": "AList V3",
+    "CnbReleases": "CNB Releases",
+    "GitHubReleases": "GitHub Releases",
+    "CloudflareImgBed": "Cloudflare imgbed",
+    "CloudreveV4": "Cloudreve V4",
+    "BunnyStorage": "Bunny Storage",
+    "OnedriveSharelink": "Onedrive Sharelink",
+    "GuangYaPan": "GuangYaPan",
+    "139Cloud": "139Yun"
   },
   "BaiduNetdisk": {
     "access_token": "Access Token",
