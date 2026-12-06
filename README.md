@@ -59,6 +59,22 @@ See the [documentation site](https://nextlist-web.pages.dev/) for the full featu
 
 ---
 
+## 🚀 构建与部署命令
+
+```bash
+pnpm install                 # 安装依赖（Node ≥20.19 / pnpm 9+）
+pnpm build                   # 前端 vite build + Edge 产物 scripts/build-edge.mjs
+npx tsc -p tsconfig.json --noEmit   # 类型检查（= pnpm lint）
+pnpm deploy                  # 一键：确保 KV/构建/部署（scripts/deploy.js）
+npx wrangler deploy          # 直接部署当前 dist（本仓库生产用）
+npx wrangler d1 migrations apply nextlist --remote   # 应用 D1 表结构
+npx wrangler secret put JWT_SECRET                   # 登录态密钥（≥32 位）
+npx wrangler r2 bucket create <bucket-name>          # 需要绑定式 R2 时
+```
+
+回归脚本：`pnpm test:store` / `test:login` / `test:189` / `test:webdav`，以及
+`npx tsx --test scripts/test-{r2-binding,multipart,db-cache,oplog-paging,smallkv-d1}.mts`。
+
 ## 🧩 存储绑定：哪些必须、哪些可选
 
 初始化向导只负责创建管理员，**数据要落盘仍然需要至少一种持久化绑定**；没有任何绑定时所有配置只存在内存里，冷启动/重新部署就回到出厂状态（这也是"刷新后配置全没了"的典型原因）。

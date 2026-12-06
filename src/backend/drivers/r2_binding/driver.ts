@@ -111,6 +111,17 @@ export class R2BindingDriver implements StorageDriver {
   async get(_virtualPath: string, physicalPath: string): Promise<FileItem> {
     const bucket = this.bucket()
     const key = this.key(physicalPath)
+    // 空 key（桶根）不能 head，直接按目录返回
+    if (!key) {
+      return {
+        name: "/",
+        size: 0,
+        is_dir: true,
+        modified: new Date(0).toISOString(),
+        sign: "",
+        type: calcFileType("/", true),
+      }
+    }
     const head = await bucket.head(key)
     if (head) {
       const name = key.split("/").pop() || key

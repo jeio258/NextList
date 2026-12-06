@@ -1007,6 +1007,25 @@ export async function getItem(
     }
   }
 
+  // 挂载点根目录永远是目录：对象存储类驱动（R2/S3/Azure/USS…）没有"目录对象"，
+  // 对根路径调用 get() 会 head 一个空 key 然后抛 "object not found"。
+  // 这是一个跨驱动的契约问题，在存储层统一处理，而不是逐个驱动打补丁。
+  if (resolved.relative === "/" || resolved.relative === "") {
+    const name = resolved.cleanPath.split("/").filter(Boolean).pop() || "/"
+    return {
+      item: {
+        name,
+        size: 0,
+        is_dir: true,
+        modified: new Date().toISOString(),
+        sign: "",
+        type: 1,
+      },
+      provider: resolved.storage?.driver || "",
+      rawUrl: "",
+    }
+  }
+
   const driverName = resolved.storage ? resolved.storage.driver : "Local"
   const driver = await getDriver(driverName, resolved.storage)
   let item: FileItem
