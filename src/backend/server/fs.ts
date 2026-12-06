@@ -419,10 +419,10 @@ fsRouter.post("/mkdir", async (c) => {
   const startedAt = Date.now()
   try {
     await makeDirectory(reqPath)
-    void recordFileOp(c, "mkdir", [reqPath], { startedAt })
+    await recordFileOp(c, "mkdir", [reqPath], { startedAt })
     return c.json({ code: 200, message: "success", data: null })
   } catch (e: any) {
-    void recordFileOp(c, "mkdir", [reqPath], {
+    await recordFileOp(c, "mkdir", [reqPath], {
       error: e.message,
       startedAt,
     })
@@ -435,10 +435,10 @@ fsRouter.post("/rename", async (c) => {
   const startedAt = Date.now()
   try {
     await renameItem(oldPath, newName)
-    void recordFileOp(c, "rename", [oldPath, newName], { startedAt })
+    await recordFileOp(c, "rename", [oldPath, newName], { startedAt })
     return c.json({ code: 200, message: "success", data: null })
   } catch (e: any) {
-    void recordFileOp(c, "rename", [oldPath, newName], {
+    await recordFileOp(c, "rename", [oldPath, newName], {
       error: e.message,
       startedAt,
     })
@@ -455,10 +455,10 @@ fsRouter.post("/remove", async (c) => {
       : [dir || "/"]
   try {
     await removeItems(dir, names)
-    void recordFileOp(c, "remove", targets, { startedAt })
+    await recordFileOp(c, "remove", targets, { startedAt })
     return c.json({ code: 200, message: "success", data: null })
   } catch (e: any) {
-    void recordFileOp(c, "remove", targets, {
+    await recordFileOp(c, "remove", targets, {
       error: e.message,
       startedAt,
     })
@@ -471,7 +471,7 @@ fsRouter.post("/move", async (c) => {
   const startedAt = Date.now()
   try {
     await moveItems(src_dir, dst_dir, names)
-    void recordFileOp(
+    await recordFileOp(
       c,
       "move",
       names?.map((n: string) => `${src_dir?.replace(/\/+$/, "")}/${n}`) || [
@@ -484,7 +484,7 @@ fsRouter.post("/move", async (c) => {
     )
     return c.json({ code: 200, message: "success", data: null })
   } catch (e: any) {
-    void recordFileOp(c, "move", [src_dir || ""], {
+    await recordFileOp(c, "move", [src_dir || ""], {
       details: { dst_dir, names },
       error: e.message,
       startedAt,
@@ -498,7 +498,7 @@ fsRouter.post("/copy", async (c) => {
   const startedAt = Date.now()
   try {
     await copyItems(src_dir, dst_dir, names)
-    void recordFileOp(
+    await recordFileOp(
       c,
       "copy",
       names?.map((n: string) => `${src_dir?.replace(/\/+$/, "")}/${n}`) || [
@@ -511,7 +511,7 @@ fsRouter.post("/copy", async (c) => {
     )
     return c.json({ code: 200, message: "success", data: null })
   } catch (e: any) {
-    void recordFileOp(c, "copy", [src_dir || ""], {
+    await recordFileOp(c, "copy", [src_dir || ""], {
       details: { dst_dir, names },
       error: e.message,
       startedAt,
@@ -526,13 +526,13 @@ fsRouter.put("/put", async (c) => {
   try {
     const buffer = await c.req.arrayBuffer()
     await putItem(reqPath, Buffer.from(buffer))
-    void recordFileOp(c, "upload", [reqPath], {
+    await recordFileOp(c, "upload", [reqPath], {
       details: { size: buffer.byteLength },
       startedAt,
     })
     return c.json({ code: 200, message: "success", data: null })
   } catch (e: any) {
-    void recordFileOp(c, "upload", [reqPath], {
+    await recordFileOp(c, "upload", [reqPath], {
       error: e.message,
       startedAt,
     })
@@ -559,13 +559,13 @@ fsRouter.put("/form", async (c) => {
     }
     const buffer = await file.arrayBuffer()
     await putItem(reqPath, Buffer.from(buffer))
-    void recordFileOp(c, "upload", [reqPath], {
+    await recordFileOp(c, "upload", [reqPath], {
       details: { size: buffer.byteLength },
       startedAt,
     })
     return c.json({ code: 200, message: "success", data: null })
   } catch (e: any) {
-    void recordFileOp(c, "upload", [reqPath], {
+    await recordFileOp(c, "upload", [reqPath], {
       error: e.message,
       startedAt,
     })
@@ -597,7 +597,7 @@ fsRouter.post("/batch_rename", async (c) => {
       (obj: any) =>
         `${src_dir?.replace(/\/+$/, "")}/${obj?.new_name || obj?.src_name || ""}`,
     )
-    void recordFileOp(c, "batch_rename", renamedPaths, {
+    await recordFileOp(c, "batch_rename", renamedPaths, {
       details: { count: renamed },
       startedAt,
     })
@@ -614,7 +614,7 @@ fsRouter.post("/batch_rename", async (c) => {
       data: { renamed, errors: [] },
     })
   } catch (e: any) {
-    void recordFileOp(c, "batch_rename", [src_dir || ""], {
+    await recordFileOp(c, "batch_rename", [src_dir || ""], {
       error: e.message,
       startedAt,
     })
@@ -634,13 +634,13 @@ fsRouter.post("/remove_empty_directory", async (c) => {
   }
   try {
     const removed = await removeEmptyDirectories(src_dir)
-    void recordFileOp(c, "remove_empty_directory", [src_dir], {
+    await recordFileOp(c, "remove_empty_directory", [src_dir], {
       details: { removed },
       startedAt,
     })
     return c.json({ code: 200, message: "success", data: { removed } })
   } catch (e: any) {
-    void recordFileOp(c, "remove_empty_directory", [src_dir], {
+    await recordFileOp(c, "remove_empty_directory", [src_dir], {
       error: e.message,
       startedAt,
     })
@@ -837,7 +837,7 @@ fsRouter.post("/multipart/complete", async (c) => {
       user,
       uploadId: String(body.upload_id || c.req.query("upload_id") || ""),
     })
-    void recordFileOp(c, "upload", [data.path], {
+    await recordFileOp(c, "upload", [data.path], {
       details: { size: data.size, multipart: data.upload_id, mode: data.mode },
       startedAt,
     })
