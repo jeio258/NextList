@@ -9,6 +9,7 @@ import { portedDriverConfigs } from "../drivers/registry"
 import { registerCompatRoutes } from "./compat"
 import {
   checkAllStorages,
+  scheduleStorageHealthCheck,
   checkStorageById,
   StorageHealthResult,
 } from "../internal/op/health"
@@ -110,9 +111,15 @@ adminRouter.post("/storage/create", async (c) => {
   }
   db.storages.push(newStorage)
   // Probe first, persist once: 探测与首次保存合并成单次 KV 写
-  const probe = await checkStorageById(newStorage.id, c.env, undefined, false)
-  if (probe) applyHealthResultInline(newStorage, probe)
   await saveDb(db, c.env)
+  // 探测不再阻塞保存：结果异步回填（Workers 用 waitUntil 保活）
+  scheduleStorageHealthCheck(newStorage.id, c.env, {
+    waitUntil: (p) => {
+      try {
+        c.executionCtx.waitUntil(p)
+      } catch {}
+    },
+  })
   return c.json({ code: 200, message: "success", data: newStorage })
 })
 
@@ -158,8 +165,14 @@ adminRouter.post("/storage/update", async (c) => {
     }
     // Re-probe after edits (fixed credentials should clear "exception",
     // broken ones should surface immediately) and persist both in one write.
-    await checkStorageById(body.id, c.env, undefined, false)
     await saveDb(db, c.env)
+    scheduleStorageHealthCheck(body.id, c.env, {
+      waitUntil: (p) => {
+        try {
+          c.executionCtx.waitUntil(p)
+        } catch {}
+      },
+    })
   }
   return c.json({ code: 200, message: "success", data: null })
 })
@@ -180,8 +193,14 @@ adminRouter.post("/storage/enable", async (c) => {
     s.disabled = false
     // Probe right away: the row just left "disabled" and must not flash a
     // stale "work"/"exception" verdict from before it was disabled.
-    await checkStorageById(id, c.env, undefined, false)
     await saveDb(db, c.env)
+    scheduleStorageHealthCheck(id, c.env, {
+      waitUntil: (p) => {
+        try {
+          c.executionCtx.waitUntil(p)
+        } catch {}
+      },
+    })
   }
   return c.json({ code: 200, message: "success", data: null })
 })
@@ -202,7 +221,9 @@ adminRouter.post("/storage/disable", async (c) => {
 // POST /api/admin/storage/check?id=N — probe one storage and persist status.
 adminRouter.post("/storage/check", async (c) => {
   const id = parseInt(c.req.query("id") || "0", 10)
-  const result = await checkStorageById(id, c.env)
+  const result = await checkStorageById(id, c.env, {
+    bypass: c.req.query("bypass") === "1",
+  })
   if (!result) {
     return c.json({ code: 404, message: "storage not found", data: null })
   }
@@ -211,7 +232,9 @@ adminRouter.post("/storage/check", async (c) => {
 
 // POST /api/admin/storage/check_all — probe every storage sequentially.
 adminRouter.post("/storage/check_all", async (c) => {
-  const results = await checkAllStorages(c.env)
+  const results = await checkAllStorages(c.env, {
+    bypass: c.req.query("bypass") === "1",
+  })
   return c.json({ code: 200, message: "success", data: results })
 })
 

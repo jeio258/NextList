@@ -54,19 +54,36 @@ function GetDefaultValue(type: Type, value?: string) {
 }
 
 type Drivers = Record<string, DriverInfo>
+type DriverOption = { name: string; label: string }
 
 const AddOrEdit = () => {
   const t = useT()
   const { params, back, to } = useRouter()
   const { id } = params
+  // 列表只返回 {name,label}；表单字段按需通过 driver/info 获取（契约见 admin.ts）
   const [driversLoading, loadDrivers] = useFetch(
-    (): PResp<Drivers> => r.get("/admin/driver/list"),
+    (): PResp<DriverOption[]> => r.get("/admin/driver/list"),
     true,
   )
   const [drivers, setDrivers] = createSignal<Drivers>({})
+  const [driverNames, setDriverNames] = createSignal<string[]>([])
+  const [_, loadDriverInfo] = useFetch(
+    (name: string): PResp<DriverInfo> =>
+      r.get(`/admin/driver/info?driver=${name}`),
+    true,
+  )
+  const ensureDriver = async (name: string) => {
+    if (!name || drivers()[name]) return drivers()[name]
+    const resp = await loadDriverInfo(name)
+    if (resp?.code === 200 && resp.data) {
+      setDrivers({ ...drivers(), [name]: resp.data })
+      return resp.data
+    }
+    return undefined
+  }
   const initAdd = async () => {
     const resp = await loadDrivers()
-    handleResp(resp, setDrivers)
+    handleResp(resp, (list) => setDriverNames(list.map((d) => d.name)))
   }
 
   const [storageLoading, loadStorage] = useFetch(
@@ -122,13 +139,15 @@ const AddOrEdit = () => {
           required
           searchable
           type={Type.Select}
-          options={id ? storage.driver : Object.keys(drivers()).join(",")}
+          options={id ? storage.driver : driverNames().join(",")}
           value={storage.driver}
           full_name_path="storages.common.driver"
           options_prefix="drivers.drivers"
           driver="drivers"
-          onChange={(value) => {
-            for (const item of drivers()[value].common) {
+          onChange={async (value) => {
+            const info = await ensureDriver(value)
+            if (!info) return
+            for (const item of info.common) {
               setStorage(
                 item.name as keyof Storage,
                 GetDefaultValue(item.type, item.default) as any,
