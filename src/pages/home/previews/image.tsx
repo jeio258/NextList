@@ -25,12 +25,14 @@ import {
 import {
   createEffect,
   createSignal,
+  For,
   Match,
   onCleanup,
   onMount,
   Show,
   Switch,
 } from "solid-js"
+import type { JSX } from "solid-js"
 import {
   BoxWithFullScreen,
   Error,
@@ -48,6 +50,14 @@ const ZOOM_MIN = 0.1
 const ZOOM_MAX = 10
 const ZOOM_WHEEL_FACTOR = 1.08
 const ZOOM_BTN_STEP = 0.25
+
+interface ToolbarAction {
+  label: () => string
+  icon: JSX.Element
+  shortcut?: string
+  variant: () => "ghost" | "subtle"
+  onClick: () => void
+}
 
 interface PreviewProps {
   images?: Obj[]
@@ -77,18 +87,18 @@ const HeifView = (props: {
       }
       if (!libheif) {
         const wasm = await fetch(`${libHeifPath()}/libheif.wasm`).then((r) => {
-          if (!r.ok) throw "WASM load failed"
+          if (!r.ok) throw t("home.preview.error_wasm_load")
           return r.arrayBuffer()
         })
         libheif = window.libheif({ wasmBinary: wasm })
         decoder = new libheif.HeifDecoder()
       }
       const buffer = await fetch(url).then((r) => {
-        if (!r.ok) throw "File fetch failed"
+        if (!r.ok) throw t("home.preview.error_file_fetch")
         return r.arrayBuffer()
       })
       const images = decoder.decode(buffer)
-      if (!images?.length) throw "No decodable image"
+      if (!images?.length) throw t("home.preview.error_decode_image")
       const img = images[0]
       const w = img.get_width()
       const h = img.get_height()
@@ -291,7 +301,8 @@ const Preview = (props: PreviewProps) => {
       case "w":
         return fitWidth()
       case "f":
-      // TODO toggleFs()
+      // 上游遗留：f 键的全屏切换未接线。鼠标点击工具栏的全屏按钮可用，
+      // 这里保留分支位置，避免快捷键表与实现不匹配。
     }
   }
 
@@ -318,6 +329,66 @@ const Preview = (props: PreviewProps) => {
   const cursor = () =>
     scale() > 1 ? (dragging() ? "grabbing" : "grab") : "default"
 
+  // ── toolbar ─────────────────────────────────────────────────────
+  const toolbarActions: ToolbarAction[] = [
+    {
+      label: () => t("home.preview.info"),
+      icon: <BsInfoCircle />,
+      shortcut: "I",
+      variant: () => (showInfo() ? "subtle" : "ghost"),
+      onClick: () => setShowInfo((v) => !v),
+    },
+    {
+      label: () => t("home.preview.zoom_out"),
+      icon: <BsZoomOut />,
+      shortcut: "−",
+      variant: () => "ghost",
+      onClick: zoomOut,
+    },
+    {
+      label: () => t("home.preview.zoom_in"),
+      icon: <BsZoomIn />,
+      shortcut: "+",
+      variant: () => "ghost",
+      onClick: zoomIn,
+    },
+    {
+      label: () => t("home.preview.fit_page"),
+      icon: <TbArrowAutofitContent />,
+      shortcut: "C",
+      variant: () => "ghost",
+      onClick: fitPage,
+    },
+    {
+      label: () => t("home.preview.fit_height"),
+      icon: <TbArrowAutofitHeight />,
+      shortcut: "H",
+      variant: () => "ghost",
+      onClick: fitHeight,
+    },
+    {
+      label: () => t("home.preview.fit_width"),
+      icon: <TbArrowAutofitWidth />,
+      shortcut: "W",
+      variant: () => "ghost",
+      onClick: fitWidth,
+    },
+    {
+      label: () => t("home.preview.rotate_left"),
+      icon: <BsArrowCounterclockwise />,
+      shortcut: "R",
+      variant: () => "ghost",
+      onClick: rotL,
+    },
+    {
+      label: () => t("home.preview.rotate_right"),
+      icon: <BsArrowClockwise />,
+      shortcut: "Shift+R",
+      variant: () => "ghost",
+      onClick: rotR,
+    },
+  ]
+
   // ── render ──────────────────────────────────────────────────────
   return (
     <BoxWithFullScreen w="$full" h="70vh">
@@ -337,10 +408,10 @@ const Preview = (props: PreviewProps) => {
         >
           <HStack spacing="$1">
             <Show when={curIdx() > 0}>
-              <Tooltip label="Previous (←)">
+              <Tooltip label={`${t("home.preview.previous")} (←)`}>
                 <IconButton
                   icon={<FaSolidAngleLeft />}
-                  aria-label="Previous"
+                  aria-label={t("home.preview.previous")}
                   variant="ghost"
                   size="sm"
                   onClick={prev}
@@ -348,10 +419,10 @@ const Preview = (props: PreviewProps) => {
               </Tooltip>
             </Show>
             <Show when={curIdx() < images.length - 1}>
-              <Tooltip label="Next (→)">
+              <Tooltip label={`${t("home.preview.next")} (→)`}>
                 <IconButton
                   icon={<FaSolidAngleRight />}
-                  aria-label="Next"
+                  aria-label={t("home.preview.next")}
                   variant="ghost"
                   size="sm"
                   onClick={next}
@@ -379,79 +450,25 @@ const Preview = (props: PreviewProps) => {
           </HStack>
           <Spacer />
           <HStack spacing="$1">
-            <Tooltip label="Info (I)">
-              <IconButton
-                icon={<BsInfoCircle />}
-                aria-label="Info"
-                variant={showInfo() ? "subtle" : "ghost"}
-                size="sm"
-                onClick={() => setShowInfo((v) => !v)}
-              />
-            </Tooltip>
-
-            <Tooltip label="Zoom out (−)">
-              <IconButton
-                icon={<BsZoomOut />}
-                aria-label="Zoom out"
-                variant="ghost"
-                size="sm"
-                onClick={zoomOut}
-              />
-            </Tooltip>
-            <Tooltip label="Zoom in (+)">
-              <IconButton
-                icon={<BsZoomIn />}
-                aria-label="Zoom in"
-                variant="ghost"
-                size="sm"
-                onClick={zoomIn}
-              />
-            </Tooltip>
-            <Tooltip label="Fit page (C)">
-              <IconButton
-                icon={<TbArrowAutofitContent />}
-                aria-label="Fit page"
-                variant="ghost"
-                size="sm"
-                onClick={fitPage}
-              />
-            </Tooltip>
-            <Tooltip label="Fit height (H)">
-              <IconButton
-                icon={<TbArrowAutofitHeight />}
-                aria-label="Fit height"
-                variant="ghost"
-                size="sm"
-                onClick={fitHeight}
-              />
-            </Tooltip>
-            <Tooltip label="Fit width (W)">
-              <IconButton
-                icon={<TbArrowAutofitWidth />}
-                aria-label="Fit width"
-                variant="ghost"
-                size="sm"
-                onClick={fitWidth}
-              />
-            </Tooltip>
-            <Tooltip label="Rotate left (R)">
-              <IconButton
-                icon={<BsArrowCounterclockwise />}
-                aria-label="Rotate left"
-                variant="ghost"
-                size="sm"
-                onClick={rotL}
-              />
-            </Tooltip>
-            <Tooltip label="Rotate right (Shift+R)">
-              <IconButton
-                icon={<BsArrowClockwise />}
-                aria-label="Rotate right"
-                variant="ghost"
-                size="sm"
-                onClick={rotR}
-              />
-            </Tooltip>
+            <For each={toolbarActions}>
+              {(action) => (
+                <Tooltip
+                  label={
+                    action.shortcut
+                      ? `${action.label()} (${action.shortcut})`
+                      : action.label()
+                  }
+                >
+                  <IconButton
+                    icon={action.icon}
+                    aria-label={action.label()}
+                    variant={action.variant()}
+                    size="sm"
+                    onClick={action.onClick}
+                  />
+                </Tooltip>
+              )}
+            </For>
           </HStack>
         </Flex>
 

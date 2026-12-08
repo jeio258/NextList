@@ -40,5 +40,12 @@
   "invalid_filename_chars": "Filename cannot contain: / \\ ? < > * : | \"",
   "invalid_regex": "Invalid regular expression",
   "name": "Name",
-  "go_to_storages": "Go to Storages"
+  "go_to_storages": "Go to Storages",
+  "random": "Random",
+  "icon": "Icon",
+  "menu": "Menu",
+  "logout": "Log out",
+  "root": "Root",
+  "community": "Community",
+  "auto": "Auto"
 }

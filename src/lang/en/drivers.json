@@ -1215,8 +1215,12 @@
     "credit_key": "Credit key",
     "credit_key-tips": "credit key,used for login",
     "device_id": "Device id",
+    "device_id-tips": "32-character hex string, auto-generated from the account password if empty",
+    "order_by": "Sort field",
+    "order_direction": "Sort direction",
     "password": "Password",
     "root_folder_id": "Root folder id",
+    "root_folder_id-tips": "Leave empty to use the drive root folder",
     "space": "Space",
     "space-tips": "device id for remote device",
     "username": "Username"
@@ -1302,6 +1306,8 @@
       "refresh_token": "Refresh token",
       "user": "User"
     },
+    "order_by": "Sort field",
+    "order_direction": "Sort direction",
     "package_name": "Package name",
     "password": "Password",
     "password-tips": "login type is user,this is required",
@@ -1508,7 +1514,6 @@
     "largeChannelType": "LargeChannelType",
     "largeChannelType-tips": "Large File Channel Type: Hugging Face (Direct Upload)、telegram/cfr2/s3/discord(Multipart Upload)",
     "largeChannelTypes": {
-      "": "",
       "cfr2": "Cfr2",
       "discord": "Discord",
       "huggingface": "Huggingface",
@@ -1718,7 +1723,17 @@
     "YandexDisk": "YandexDisk",
     "cloudflare_imgbed": "Cloudflare imgbed",
     "BaiduNetdisk": "BaiduNetdisk",
-    "115Open": "115Open"
+    "115Open": "115Open",
+    "R2Binding": "R2 bucket (binding)",
+    "AListV3": "AList V3",
+    "CnbReleases": "CNB Releases",
+    "GitHubReleases": "GitHub Releases",
+    "CloudflareImgBed": "Cloudflare imgbed",
+    "CloudreveV4": "Cloudreve V4",
+    "BunnyStorage": "Bunny Storage",
+    "OnedriveSharelink": "Onedrive Sharelink",
+    "GuangYaPan": "GuangYaPan",
+    "139Cloud": "139Yun"
   },
   "BaiduNetdisk": {
     "access_token": "Access Token",
@@ -1777,5 +1792,292 @@
     "page_size-tips": "List API per page size (1~1150)",
     "limit_rate": "Request Rate Limit",
     "limit_rate-tips": "Limit all API request rate ([limit]r/1s), 0 = unlimited"
+  },
+  "fields": {
+    "__missing__": "No help text for this field (driver: {{driver}}, field: {{field}})",
+    "115Open": {
+      "access_token": "Access token (required). Get it from the 115 Open Platform; refreshed from refresh_token and persisted when it expires",
+      "limit_rate": "Limit all API request rate ([limit]r/1s), 0 = unlimited",
+      "page_size": "list api per page size (1~1150)",
+      "refresh_token": "Refresh token (required). Get it from the 115 Open Platform; used to refresh access_token when it expires",
+      "root_id": "Root folder ID, default 0 (root directory)"
+    },
+    "123Pan": {
+      "access_token": "Login token (optional, persisted automatically, no manual input needed). Just fill in the 123Pan phone number and password above; it is fetched and stored after login, and skipping repeated logins avoids overseas-IP risk control",
+      "platform": "the platform header value, sent with API requests",
+      "upload_thread": "the threads of upload"
+    },
+    "139Cloud": {
+      "mail_cookies": "Cookies from mail.139.com used for login authentication."
+    },
+    "189Cloud": {
+      "cookie": "Fill in the cookie if a captcha is required (for slider captcha or device lock, log in via the browser and copy the Cookie here)",
+      "password": "password for login",
+      "root_folder_id": "Root folder ID, default -11 (personal cloud root directory)",
+      "username": "the phone number used to log in"
+    },
+    "AliDoc": {
+      "cookie": "DingTalk Docs web page Cookie",
+      "root_folder_id": "root folder dentry UUID (required — Init fails when empty; copy it from the DingTalk docs URL)"
+    },
+    "AListV3": {
+      "forward_archive_requests": "Forward archive requests to the upstream server (archive features are not ported in NextList)",
+      "meta_password": "Password for accessing password-protected remote directories",
+      "order_by": "Sort files locally by this field (Go Config().LocalSort)",
+      "pass_ip_to_upsteam": "Pass visitor IP to the upstream server (X-Forwarded-For / X-Real-Ip)",
+      "pass_ua_to_upsteam": "Pass visitor User-Agent to the upstream server",
+      "password": "Login password, used to refresh the token automatically",
+      "root_folder_path": "Root path on the remote server",
+      "token": "Access token; auto-refreshed via /api/auth/login when username is set",
+      "url": "Address of the remote AList/OpenList server, e.g. https://pan.example.com",
+      "username": "Leave empty for guest access"
+    },
+    "AliyundriveShare": {
+      "share_id": "share id, the part after /s/ in the share link"
+    },
+    "BaiduNetdisk": {
+      "access_token": "Access token (required). Get it at https://api.oplist.org/. When it expires, the storage refreshes it from refresh_token through the online API and persists it",
+      "custom_upload_part_size": "0 for auto",
+      "upload_thread": "1<=thread<=32",
+      "upload_timeout": "per-slice upload timeout in seconds",
+      "use_dynamic_upload_api": "dynamically get upload api domain, when enabled, the 'Upload API' setting will be used as a fallback if failed to get",
+      "use_online_api": "Refresh the token through the online API (no ClientID/ClientSecret needed)"
+    },
+    "BunnyStorage": {
+      "cdn_base_url": "Optional pull-zone CDN URL; when empty, downloads are proxied with the AccessKey header",
+      "cdn_token_include_ip": "Include the client IP in the CDN token (not fully supported: NextList drivers cannot see the downloader IP)",
+      "cdn_token_key": "CDN token authentication key (leave empty to disable URL signing)",
+      "endpoint": "Storage endpoint host, e.g. storage.bunnycdn.com or ny.storage.bunnycdn.com",
+      "placeholder": "Placeholder object name used to emulate empty folders",
+      "root_folder_path": "Path inside the storage zone to mount, e.g. /backup; \"/\" is the zone root",
+      "sign_url_expire": "CDN token lifetime in hours",
+      "storage_zone_name": "Bunny.net storage zone name"
+    },
+    "ChaoXingGroupDrive": {
+      "bbsid": "Copied from the URL of a group you created (log in to ChaoXing → Personal Space → Groups → Create Group; take the bbsid query parameter from that URL)",
+      "cookie": "Optional: when user_name/password are filled in, the driver logs in and refreshes it automatically",
+      "password": "ChaoXing password",
+      "root_folder_id": "Go Config().DefaultRoot is \"-1\"",
+      "user_name": "ChaoXing account (phone number / username)"
+    },
+    "CloudflareImgBed": {
+      "address": "Backend API address of the image hosting service, e.g., https://img.example.com",
+      "largeChannelName": "Channel name for large files",
+      "largeChannelType": "Large File Channel Type: Hugging Face (Direct Upload)、telegram/cfr2/s3/discord(Multipart Upload)",
+      "smallChannelName": "Channel name for regular files (typically <20MB)",
+      "token": "Authentication Token",
+      "uploadThread": "Concurrent thread count for HuggingFace chunked direct upload"
+    },
+    "Cloudreve": {
+      "address": "Address of the Cloudreve site, e.g. https://cloudreve.example.com",
+      "cookie": "cloudreve-session cookie value; auto-refreshed via login when username/password are set",
+      "custom_ua": "Custom User-Agent for requests to the Cloudreve site",
+      "enable_thumb_and_folder_size": "Fetch thumbnails (via redirect probe) and folder sizes (extra requests per listing)",
+      "password": "Login password (used to refresh the session cookie)",
+      "root_folder_path": "Root path on the Cloudreve site (Go Config().DefaultRoot)",
+      "username": "Login username (used to refresh the session cookie)"
+    },
+    "CloudreveV4": {
+      "access_token": "Bearer access token (JWT); auto-refreshed via refresh_token or login",
+      "address": "Address of the Cloudreve v4 site, e.g. https://cloudreve.example.com",
+      "custom_ua": "Custom User-Agent for requests to the Cloudreve site",
+      "enable_folder_size": "Fetch folder sizes via folder summaries (extra request per folder)",
+      "enable_thumb": "Fetch file thumbnails (extra request per file)",
+      "enable_version_upload": "Upload new versions instead of overwriting (disables Go NoOverwriteUpload)",
+      "hide_uploading": "Hide entries of unfinished upload sessions",
+      "order_by": "Server-side sort field",
+      "order_direction": "Server-side sort direction",
+      "password": "Login password (used to obtain/refresh tokens)",
+      "refresh_token": "Refresh token; auto-rotated on access-token refresh",
+      "root_folder_path": "Root URI on the Cloudreve v4 site (Go Config().DefaultRoot); a path ending with @share mounts an anonymous share",
+      "username": "Login email (used to obtain/refresh tokens)"
+    },
+    "CnbReleases": {
+      "default_branch": "Default branch for new releases (release creation not ported — read-only driver)",
+      "repo": "Repository path, e.g. group/repo",
+      "root_folder_id": "Optional: a single release id — the storage root then lists that release's assets directly",
+      "use_tag_name": "Use tag name instead of release name"
+    },
+    "Degoo": {
+      "access_token": "Access token for Degoo API, obtained automatically",
+      "password": "Your Degoo account password",
+      "refresh_token": "Refresh token for automatic token renewal, obtained automatically",
+      "username": "Your Degoo account email"
+    },
+    "Doge": {
+      "add_filename_to_disposition": "Add filename to the Content-Disposition header of the download link",
+      "bucket": "Bucket name",
+      "custom_host": "Custom CDN/acceleration host for download links (leave empty to use the endpoint)",
+      "direct_upload_host": "Custom host used for direct upload (leave empty to reuse the endpoint)",
+      "download_via_proxy": "Always stream downloads through the server instead of presigned links (enable for CSTCloud/i-harbor)",
+      "enable_custom_host_presign": "Sign download links with the custom host as well",
+      "enable_direct_upload": "Upload directly from the browser via presigned PUT URL",
+      "endpoint": "S3 endpoint, e.g. s3.cstcloud.cn or s3.us-east-1.amazonaws.com",
+      "force_path_style": "Use http://endpoint/bucket/path style (MinIO/CSTCloud often requires this)",
+      "list_object_version": "ListObjects API version",
+      "placeholder": "Placeholder object name used to emulate empty folders",
+      "region": "Region, e.g. us-east-1 (some providers accept any non-empty value)",
+      "remove_bucket": "Remove the bucket name from the download path (when the endpoint already contains the bucket)",
+      "root_folder_path": "Path inside the bucket to mount, e.g. /backup; \"/\" is the bucket root",
+      "session_token": "Optional temporary session token (STS)",
+      "sign_url_expire": "Presigned link lifetime in hours (capped at 24h, i-harbor limit)",
+      "user_agent": "Custom User-Agent header sent to the S3 API"
+    },
+    "Doubao": {
+      "limit_rate": "limit all api request rate ([limit]r/1s)"
+    },
+    "Dropbox": {
+      "api_url_address": "Online API relay used when use_online_api is enabled",
+      "client_id": "Keep it empty if you don't have one",
+      "client_secret": "Keep it empty if you don't have one",
+      "root_folder_path": "Dropbox path to mount, e.g. /backup; empty means the Dropbox root",
+      "RootNamespaceId": "Auto-detected on init; only relevant for team accounts",
+      "use_online_api": "Refresh tokens via the online API relay instead of client_id/client_secret"
+    },
+    "Emby": {
+      "url": "e.g. http://127.0.0.1:8096"
+    },
+    "FebBox": {
+      "page_size": "list api per page size of FebBox driver",
+      "user_ip": "user ip address for download link which can speed up the download"
+    },
+    "GitHub API": {
+      "gh_proxy": "GitHub proxy, e.g. https://ghproxy.net/raw.githubusercontent.com",
+      "ref": "A branch, a tag or a commit SHA, default branch by default."
+    },
+    "GitHubReleases": {
+      "gh_proxy": "GitHub proxy, e.g. https://ghproxy.net/https://github.com or https://gh-proxy.com/https://github.com",
+      "max_page": "max pages to fetch (0 = unlimited), only works when show all versions",
+      "per_page": "releases per page (max 100), only works when show all versions",
+      "repo_structure": "structure:[path:]org/repo",
+      "show_all_version": "show all versions",
+      "show_readme": "show README、LICENSE file",
+      "show_source_code": "show Source code (zip/tar.gz)",
+      "token": "GitHub token, if you want to access private repositories or increase the rate limit"
+    },
+    "GooglePhoto": {
+      "root_folder_id": "\"root\" shows the virtual root (all / albums / share_albums); set an album id to open one album directly",
+      "show_archive": "Kept for Go form parity; the Go driver never reads it"
+    },
+    "GuangYaPan": {
+      "access_token": "Bearer access token (optional if refresh_token is provided)",
+      "captcha_token": "Captcha token required by /v1/auth/verification",
+      "client_id": "Client ID for GuangYaPan API, must be provided",
+      "device_id": "Optional custom device id (32 hex chars), auto-generated when empty",
+      "device_sign": "Optional custom X-Device-Sign header (generated from device_id when empty)",
+      "order_by": "Sort field used by the file list",
+      "phone_number": "Phone number for SMS login, e.g. +86 13800000000",
+      "refresh_token": "Refresh token for auto-login/auto-refresh",
+      "root_path": "Full path in GuangYaPan cloud drive",
+      "send_code": "Set true and save to send SMS code, it auto-resets to false after sending",
+      "sort_type": "Sort direction used by the file list",
+      "verification_id": "Auto-generated after sending SMS code; do not edit manually",
+      "verify_code": "SMS verification code used with phone_number; fill then save to finish login"
+    },
+    "KodBox": {
+      "address": "KodBox address, e.g. http://127.0.0.1:8080"
+    },
+    "Lanzou": {
+      "account": "Account (phone number / UID), only required in account mode",
+      "baseUrl": "Base API domain",
+      "cookie": "Login Cookie (contains ylogin, phpdisk_info, etc.), required in cookie mode; valid for about 15 days",
+      "password": "Password, only required in account mode",
+      "repair_file_info": "Correct the exact file size and modification time via HEAD requests (recommended for WebDAV)",
+      "root_folder_id": "Root folder ID / share ID (default -1 for the personal drive; for a share link fill the share ID, e.g. b00xxxx)",
+      "share_password": "Share password / access code (leave empty if there is none)",
+      "shareUrl": "Domain used to parse the share page"
+    },
+    "LenovoNasShare": {
+      "host": "You can change it to your local area network",
+      "share_id": "The part after the last / in the shared link",
+      "share_pwd": "The password of the shared link"
+    },
+    "MediaFire": {
+      "session_token": "Optional for MediaFire API, can be auto-acquired from cookie"
+    },
+    "Misskey": {
+      "endpoint": "Misskey instance address, e.g. https://misskey.io"
+    },
+    "NeteaseMusic": {
+      "song_limit": "only get 200 songs by default"
+    },
+    "OnedriveSharelink": {
+      "enable_direct_upload": "Allow uploading directly to OneDrive without going through OpenList",
+      "password": "Share link password (leave empty for public links)",
+      "root_folder_path": "Path inside the share to mount; empty or / mounts the share root",
+      "url": "OneDrive/SharePoint share link URL"
+    },
+    "OpenListShare": {
+      "sid": "Share ID, the part after /s/ in the share link",
+      "url": "OpenList instance address, e.g. https://example.com"
+    },
+    "R2Binding": {
+      "binding": "The binding variable name of [[r2_buckets]] in wrangler.toml, accessed as env.<name> in code",
+      "prefix": "Optional: map only one prefix directory inside the bucket"
+    },
+    "S3": {
+      "add_filename_to_disposition": "Add filename to the Content-Disposition header of the download link",
+      "bucket": "Bucket name",
+      "custom_host": "Custom CDN/acceleration host for download links (leave empty to use the endpoint)",
+      "direct_upload_host": "Custom host used for direct upload (leave empty to reuse the endpoint)",
+      "download_via_proxy": "Always stream downloads through the server instead of presigned links (enable for CSTCloud/i-harbor)",
+      "enable_custom_host_presign": "Sign download links with the custom host as well",
+      "enable_direct_upload": "Upload directly from the browser via presigned PUT URL",
+      "endpoint": "S3 endpoint, e.g. s3.cstcloud.cn or s3.us-east-1.amazonaws.com",
+      "force_path_style": "Use http://endpoint/bucket/path style (MinIO/CSTCloud often requires this)",
+      "list_object_version": "ListObjects API version",
+      "placeholder": "Placeholder object name used to emulate empty folders",
+      "region": "Region, e.g. us-east-1 (some providers accept any non-empty value)",
+      "remove_bucket": "Remove the bucket name from the download path (when the endpoint already contains the bucket)",
+      "root_folder_path": "Path inside the bucket to mount, e.g. /backup; \"/\" is the bucket root",
+      "session_token": "Optional temporary session token (STS)",
+      "sign_url_expire": "Presigned link lifetime in hours (capped at 24h, i-harbor limit)",
+      "user_agent": "Custom User-Agent header sent to the S3 API"
+    },
+    "Seafile": {
+      "address": "Seafile server address, e.g. https://seafile.example.com",
+      "password": "App password / password for token auth",
+      "repo_pwd": "Password for encrypted libraries",
+      "token": "Optional: use API token directly instead of username/password"
+    },
+    "Teldrive": {
+      "chunk_size": "Chunk size in MiB",
+      "cookie": "access_token=xxx",
+      "random_chunk_name": "Random chunk name",
+      "upload_concurrency": "Concurrency upload requests",
+      "url": "Teldrive instance address, e.g. https://teldrive.com",
+      "use_share_link": "Create share link when getting link to support 302. If disabled, you need to enable web proxy."
+    },
+    "Thunder": {
+      "credit_key": "credit key, used for login",
+      "device_id": "32 hex characters",
+      "space": "device id for remote device"
+    },
+    "ThunderExpert": {
+      "credit_key": "credit key, used for login",
+      "password": "login type is user, this is required",
+      "refresh_token": "login type is refresh_token, this is required",
+      "space": "device id for remote device",
+      "username": "login type is user, this is required"
+    },
+    "UC": {
+      "use_transcoding_address": "You can watch the transcoded video and support 302 redirection"
+    },
+    "USS": {
+      "anti_theft_chain_token": "Anti-leech token (防盗链密钥); leave empty to disable signed URLs",
+      "endpoint": "e.g. v0.api.upyun.com",
+      "sign_url_expire": "Signed URL expiration in hours"
+    },
+    "WebDav": {
+      "address": "WebDAV server address, e.g. https://example.com/dav/"
+    },
+    "WoPan": {
+      "family_id": "Keep it empty if you want to use your personal drive"
+    },
+    "WPS": {
+      "cookie": "WPS Drive web page Cookie (log in at account.kdocs.cn and copy it from the browser)",
+      "custom_ua": "Custom User-Agent for API and download link requests",
+      "root_folder_path": "Root path, e.g. /<group name>/subfolder (first segment must be a group name)"
+    }
   }
 }

@@ -311,7 +311,7 @@ const Market = () => {
                         >
                           <img
                             src={mp.icon || mp.ownerAvatar}
-                            alt="icon"
+                            alt={t("global.icon")}
                             style={{
                               width: "22px",
                               height: "22px",

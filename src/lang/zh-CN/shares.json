@@ -39,5 +39,6 @@
   "input_password": "请输入提取码",
   "copy_msg": "复制链接",
   "copy_url": "复制 URL",
-  "no_permission_tip": "创建分享需要“分享”权限。"
+  "no_permission_tip": "创建分享需要“分享”权限。",
+  "expires_placeholder": "yyyy-MM-dd HH:mm:ss 或 +1w1d1H1m1s1ms"
 }

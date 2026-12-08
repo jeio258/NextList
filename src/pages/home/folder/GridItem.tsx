@@ -115,6 +115,10 @@ export const GridItem = (props: { obj: StoreObj; index: number }) => {
               }}
             />
           </Show>
+          {/*
+            仅使用驱动返回的缩略图地址。thumb 为空（例如该存储未开启缩略图）
+            时回退到文件图标，不再把原图 URL 当作网格缩略图。
+          */}
           <Show when={props.obj.thumb} fallback={objIcon}>
             <ImageWithError
               maxH="$full"

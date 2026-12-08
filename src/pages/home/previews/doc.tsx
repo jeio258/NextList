@@ -44,7 +44,7 @@ const DocViewerApp = () => {
 
       // 等待docx库加载完成
       if (!window.docx) {
-        throw new Error("docx-preview library not loaded")
+        throw new Error(t("home.preview.error_docx_not_loaded"))
       }
 
       // 获取文件URL并下载
@@ -52,7 +52,7 @@ const DocViewerApp = () => {
       const fileUrl = link + (link.includes("?") ? "&" : "?") + "proxy=true"
       const response = await fetch(fileUrl)
       if (!response.ok) {
-        throw new Error("Failed to fetch document file")
+        throw new Error(t("home.preview.error_doc_fetch"))
       }
 
       const blob = await response.blob()
@@ -160,7 +160,7 @@ const DocViewerApp = () => {
         <IconButton
           size="sm"
           colorScheme="neutral"
-          aria-label="Zoom Out"
+          aria-label={t("home.preview.zoom_out")}
           icon={<HiOutlineMagnifyingGlassMinus />}
           onClick={zoomOut}
         />
@@ -173,13 +173,13 @@ const DocViewerApp = () => {
           }
         >
           <Button size="sm" colorScheme="neutral" onClick={zoomReset}>
-            {zoom() === null ? "Auto" : `${Math.round((zoom() ?? 1) * 100)}%`}
+            {zoom() === null ? t("global.auto") : `${Math.round((zoom() ?? 1) * 100)}%`}
           </Button>
         </Tooltip>
         <IconButton
           size="sm"
           colorScheme="neutral"
-          aria-label="Zoom In"
+          aria-label={t("home.preview.zoom_in")}
           icon={<HiOutlineMagnifyingGlassPlus />}
           onClick={zoomIn}
         />

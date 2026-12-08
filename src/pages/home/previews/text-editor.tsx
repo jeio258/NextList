@@ -73,7 +73,8 @@ function Editor(props: { data?: string | ArrayBuffer; contentType?: string }) {
   )
 }
 
-// TODO add encoding select
+// 文本编辑器的编码选择未接入：components/EncodingSelect 已存在，
+// 但本预览器仍按后端返回的 contentType 解析，遇到 GBK 文件可能乱码。
 const TextEditor = () => {
   const [content] = useFetchText()
   return (

@@ -18,5 +18,6 @@
   "openlist_export": "Export for OpenList",
   "openlist_import": "Import OpenList Backup",
   "openlist_import_start": "Start OpenList backup import",
-  "openlist_export_done": "OpenList-format export finished — import it from OpenList's Backup & Restore page"
+  "openlist_export_done": "OpenList-format export finished — import it from OpenList's Backup & Restore page",
+  "invalid_json": "Invalid JSON file"
 }

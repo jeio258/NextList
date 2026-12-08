@@ -18,5 +18,6 @@
   "openlist_export": "导出 OpenList 格式",
   "openlist_import": "导入 OpenList 备份",
   "openlist_import_start": "开始 OpenList 备份导入",
-  "openlist_export_done": "OpenList 格式导出完成，可直接在 OpenList 备份恢复页导入"
+  "openlist_export_done": "OpenList 格式导出完成，可直接在 OpenList 备份恢复页导入",
+  "invalid_json": "无效的 JSON 文件"
 }

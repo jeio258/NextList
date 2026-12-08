@@ -11,7 +11,7 @@ import {
   VStack,
   Checkbox,
 } from "@hope-ui/solid"
-import { createMemo, createSignal, onMount, Show } from "solid-js"
+import { createMemo, createSignal, Show } from "solid-js"
 import { SwitchColorMode, SwitchLanguageWhite } from "~/components"
 import { useLoading, useT, useTitle, useRouter } from "~/hooks"
 import {
@@ -25,7 +25,7 @@ import {
 import { Resp } from "~/types"
 import LoginBg from "./LoginBg"
 import { createStorageSignal } from "@solid-primitives/storage"
-import { getSetting, getSettingBool } from "~/store"
+import { getSetting, getSettingBool, guestEnabled } from "~/store"
 import { SSOLogin } from "./SSOLogin"
 
 const Login = () => {
@@ -65,7 +65,25 @@ const Login = () => {
   )
   const { searchParams, to } = useRouter()
 
+  // 密码管理器自动填充不会触发 onInput，state 里可能是 localStorage 里的旧口令，
+  // 导致"密码明明正确却 401/反复锁定"。提交前以输入框实际值为准。
+  let userEl: HTMLInputElement | undefined
+  let pwdEl: HTMLInputElement | undefined
+  let otpEl: HTMLInputElement | undefined
+  const domValue = (name: string) =>
+    document.querySelector<HTMLInputElement>(`input[name="${name}"]`)?.value
+  const syncFields = () => {
+    const u = userEl?.value ?? domValue("username") ?? username()
+    const p = pwdEl?.value ?? domValue("password") ?? password()
+    const o = otpEl?.value ?? domValue("otp") ?? opt()
+    if (u !== username()) setUsername(u)
+    if (p !== password()) setPassword(p)
+    if (o !== opt()) setOpt(o)
+    return { u, p, o }
+  }
+
   const Login = async () => {
+    syncFields()
     if (remember() === "true") {
       localStorage.setItem("username", username())
       localStorage.setItem("password", password())
@@ -97,14 +115,9 @@ const Login = () => {
     setUseLdap(true)
   }
 
-  // "Browse as guest" is only offered while the guest account is enabled.
-  const [guestEnabled, setGuestEnabled] = createSignal(true)
-  onMount(async () => {
-    const resp = (await r.get("/public/guest")) as Resp<{ enabled: boolean }>
-    if (resp && resp.code === 200) {
-      setGuestEnabled(!!resp.data?.enabled)
-    }
-  })
+  // 访客开关来自首屏 /public/bootstrap（App 已写入 store），
+  // 未知（bootstrap 失败）时沿用旧的「展示访客入口」fallback。
+  const guestAllowed = () => guestEnabled() !== false
 
   return (
     <Center zIndex="$docked" w="$full" h="100vh">
@@ -132,7 +145,9 @@ const Login = () => {
               name="otp"
               placeholder={t("login.otp-tips")}
               value={opt()}
+              ref={(el) => (otpEl = el)}
               onInput={(e) => setOpt(e.currentTarget.value)}
+              onChange={(e) => setOpt(e.currentTarget.value)}
               onKeyDown={(e) => {
                 if (e.key === "Enter") {
                   Login()
@@ -145,14 +160,18 @@ const Login = () => {
             name="username"
             placeholder={t("login.username-tips")}
             value={username()}
+            ref={(el) => (userEl = el)}
             onInput={(e) => setUsername(e.currentTarget.value)}
+            onChange={(e) => setUsername(e.currentTarget.value)}
           />
           <Input
             name="password"
             placeholder={t("login.password-tips")}
             type="password"
             value={password()}
+            ref={(el) => (pwdEl = el)}
             onInput={(e) => setPassword(e.currentTarget.value)}
+            onChange={(e) => setPassword(e.currentTarget.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter") {
                 Login()
@@ -208,7 +227,7 @@ const Login = () => {
             {ldapLoginTips}
           </Checkbox>
         </Show>
-        <Show when={guestEnabled()}>
+        <Show when={guestAllowed()}>
           <Button
             w="$full"
             colorScheme="accent"

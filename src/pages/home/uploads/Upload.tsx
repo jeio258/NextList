@@ -251,16 +251,16 @@ const Upload = () => {
             </Heading>
             <Box w={{ "@initial": "80%", "@md": "30%" }}>
               <SelectWrapper
-                value={curUploader()?.name}
-                onChange={(name) => {
+                value={curUploader()?.id}
+                onChange={(id) => {
                   setCurUploader(
-                    uploaders.find((uploader) => uploader.name === name)!,
+                    uploaders.find((uploader) => uploader.id === id)!,
                   )
                 }}
                 options={uploaders.map((uploader) => {
                   return {
-                    label: uploader.name,
-                    value: uploader.name,
+                    label: t(`home.upload.methods.${uploader.id}`),
+                    value: uploader.id,
                   }
                 })}
               />

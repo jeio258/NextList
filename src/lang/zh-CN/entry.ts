@@ -1,10 +1,12 @@
 import br from "./br.json"
+import backup from "./backup.json"
 import drivers from "./drivers.json"
 import global from "./global.json"
 import home from "./home.json"
 import index from "./index.json"
 import install from "./install.json"
 import login from "./login.json"
+import logs from "./logs.json"
 import manage from "./manage.json"
 import metas from "./metas.json"
 import settings from "./settings.json"
@@ -16,12 +18,14 @@ import plugins from "./plugins.json"
 
 export default {
   ...index,
+  backup,
   br,
   drivers,
   global,
   home,
   install,
   login,
+  logs,
   manage,
   metas,
   settings,

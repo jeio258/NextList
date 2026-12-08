@@ -117,7 +117,11 @@ const PackageDownload = (props: { onClose: () => void }) => {
           return fetch(url).then((res) => {
             if (!res.ok) {
               throw new Error(
-                `Failed to fetch ${name}: ${res.status} ${res.statusText}`,
+                t("home.package_download.fetch_failed", {
+                  name,
+                  status: res.status,
+                  statusText: res.statusText,
+                }),
               )
             }
             setFetchings((prev) => [...prev, name])
@@ -158,7 +162,7 @@ const PackageDownload = (props: { onClose: () => void }) => {
                   wordBreak: "break-all",
                 }}
               >
-                Fetching: {name}
+                {t("home.package_download.fetching")}: {name}
               </Text>
             )}
           </For>

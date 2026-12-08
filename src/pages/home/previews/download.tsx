@@ -54,7 +54,7 @@ export const Download = (props: { openWith?: boolean }) => {
               <Image
                 maxWidth="300px"
                 src={qrUrl()}
-                alt="QR Code of download link"
+                alt={t("home.preview.qr_code_alt")}
                 objectFit="cover"
               />
             </PopoverBody>

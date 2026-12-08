@@ -40,5 +40,12 @@
   "invalid_filename_chars": "文件名不能包含: / \\ ? < > * : | \"",
   "invalid_regex": "无效的正则表达式",
   "name": "名称",
-  "go_to_storages": "前往存储管理"
+  "go_to_storages": "前往存储管理",
+  "random": "随机",
+  "icon": "图标",
+  "menu": "菜单",
+  "logout": "退出登录",
+  "root": "根目录",
+  "community": "社区",
+  "auto": "自动"
 }

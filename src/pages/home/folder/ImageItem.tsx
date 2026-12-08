@@ -1,9 +1,9 @@
-import { Center, VStack, Icon } from "@hope-ui/solid"
+import { Box, Center, VStack, Icon } from "@hope-ui/solid"
 import { Motion } from "solid-motionone"
 import { useContextMenu } from "solid-contextmenu"
 import { batch, Show } from "solid-js"
 import { CenterLoading, ImageWithError } from "~/components"
-import { useLink, usePath, useUtil } from "~/hooks"
+import { usePath, useUtil } from "~/hooks"
 import { checkboxOpen, getMainColor, selectAll, selectIndex } from "~/store"
 import { ObjType, StoreObj } from "~/types"
 import { bus } from "~/utils"
@@ -16,11 +16,10 @@ export const ImageItem = (props: { obj: StoreObj; index: number }) => {
     return null
   }
   const { setPathAs } = usePath()
-  const objIcon = (
+  const objIcon = () => (
     <Icon color={getMainColor()} boxSize="$12" as={getIconByObj(props.obj)} />
   )
   const { show } = useContextMenu({ id: 1 })
-  const { rawLink } = useLink()
   const { openWithDoubleClick, toggleWithClick, restoreSelectionCache } =
     useSelectWithMouse()
   return (
@@ -76,16 +75,8 @@ export const ImageItem = (props: { obj: StoreObj; index: number }) => {
               }}
             />
           </Show>
-          <ImageWithError
-            h="150px"
+          <Box
             w="$full"
-            objectFit="cover"
-            rounded="$lg"
-            shadow="$md"
-            fallback={<CenterLoading size="lg" />}
-            fallbackErr={objIcon}
-            src={rawLink(props.obj)}
-            loading="lazy"
             on:dblclick={() => {
               if (!openWithDoubleClick()) return
               bus.emit("gallery", props.obj.name)
@@ -99,7 +90,28 @@ export const ImageItem = (props: { obj: StoreObj; index: number }) => {
                 return selectIndex(props.index, !props.obj.selected)
               bus.emit("gallery", props.obj.name)
             }}
-          />
+          >
+            <Show
+              when={props.obj.thumb}
+              fallback={
+                <Center h="150px" w="$full">
+                  {objIcon()}
+                </Center>
+              }
+            >
+              <ImageWithError
+                h="150px"
+                w="$full"
+                objectFit="cover"
+                rounded="$lg"
+                shadow="$md"
+                fallback={<CenterLoading size="lg" />}
+                fallbackErr={objIcon()}
+                src={props.obj.thumb}
+                loading="lazy"
+              />
+            </Show>
+          </Box>
         </Center>
       </VStack>
     </Motion.div>

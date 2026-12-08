@@ -48,6 +48,29 @@ export type ItemProps = DriverItem & {
       }
   )
 
+/**
+ * 字段说明文案完全由前端词典提供：key = `drivers.fields.<driver>.<field>`。
+ * 后端 meta 的 `help` 只作为内部对照（便于核对驱动语义），不参与渲染；
+ * 词典缺失时显示显式提示，绝不回退后端英文原文。
+ *
+ * 公共字段（`driver === "common"`）走存储级命名空间 `storages.common.<field>-tips`；
+ * 若将来在 `drivers.fields.common.<field>` 下补词条，会按优先级自动覆盖前者。
+ *
+ * 词条与后端下发 help 的一一对应关系（meta 驱动 160 条 + admin.ts 内联配置 38 条 = 198 条，
+ * 两语言各 198 条 + `__missing__`）可用下面的命令核对（仓库根目录执行，期望缺失/孤儿/漂移均为 0）：
+ *
+ *   npx tsx -e 'import{readFileSync,readdirSync}from"node:fs";import{pathToFileURL}from"node:url";(async()=>{const R="src/backend/drivers",rows=[],metaSet=new Set();for(const d of readdirSync(R,{withFileTypes:true})){if(!d.isDirectory())continue;try{const m=await import(pathToFileURL(R+"/"+d.name+"/meta.ts").href);for(const c of Object.values(m)){if(!c||!Array.isArray(c.common)||!Array.isArray(c.additional))continue;for(const f of[...c.common,...c.additional]){rows.push([c.name,f.name,String(f.help??"")]);metaSet.add(c.name+"."+f.name)}}}catch{}}const src=readFileSync("src/backend/server/admin.ts","utf8"),a=src.indexOf("const COMMON_FIELDS = ["),b=src.indexOf("...portedDriverConfigs,",a),inline=new Function(src.slice(a,b).replace("const driverConfigs: Record<string, any> = {","const driverConfigs = {")+"};return driverConfigs")();for(const[k,c]of Object.entries(inline))for(const f of[...(c.common||[]),...(c.additional||[])])rows.push([k,f.name,String(f.help??"")]);const need=rows.filter(r=>r[2].trim()&&!/^(1|true|false)$/.test(r[2].trim())),L=p=>JSON.parse(readFileSync(p,"utf8")).fields,zh=L("src/lang/zh-CN/drivers.json"),en=L("src/lang/en/drivers.json"),cnt=t=>Object.keys(t).filter(k=>k!=="__missing__").reduce((n,k)=>n+Object.keys(t[k]).length,0),missing=need.filter(r=>!zh[r[0]]?.[r[1]]||!en[r[0]]?.[r[1]]),orphans=[];for(const d of Object.keys(zh))if(d!=="__missing__")for(const f of Object.keys(zh[d]))if(!need.some(r=>r[0]===d&&r[1]===f))orphans.push(d+"."+f);const drift=need.filter(r=>!/[\u4e00-\u9fff]/.test(r[2])&&en[r[0]][r[1]]!==r[2]);console.log({fields:rows.length,renderedHelp:need.length,metaHelp:need.filter(r=>metaSet.has(r[0]+"."+r[1])).length,zhKeys:cnt(zh),enKeys:cnt(en),missing:missing.length,orphans:orphans.length,enDrift:drift.length});if(missing.length||orphans.length||drift.length||cnt(zh)!==need.length||cnt(en)!==need.length)process.exit(1)})()'
+ *
+ * 期望输出：{ fields: 621, renderedHelp: 198, metaHelp: 160, zhKeys: 198, enKeys: 198,
+ *            missing: 0, orphans: 0, enDrift: 0 }
+ */
+
+/** 词条缺失哨兵：用于区分“词条不存在”与“词条内容为空”。 */
+const KEY_MISSING = "\u0000missing"
+
+/** meta 中仅表示“必填/开启”的占位 help，不是可展示文案。 */
+const PLACEHOLDER_HELPS = new Set(["1", "true", "false"])
+
 const commonDriverLabels: Record<string, string> = {
   root_folder_path: "根目录路径",
   root_folder_id: "根目录 ID",
@@ -88,12 +111,6 @@ const commonDriverLabels: Record<string, string> = {
   directory_size: "统计目录容量",
 }
 
-const commonDriverTips: Record<string, string> = {
-  "custom_host-tips": "用于文件下载直链的自定义 CDN 加速域名",
-  "disable_disk_usage-tips": "开启后禁用对此存储磁盘容量与用量的自动计算与展示",
-  "enable_direct_upload-tips": "开启后支持客户端直接上传至云盘，提升传输效率",
-}
-
 const Item = (props: ItemProps) => {
   const t = useT()
   const getVal = <T,>(v: T | Accessor<T>) =>
@@ -122,21 +139,29 @@ const Item = (props: ItemProps) => {
     return commonDriverLabels[props.name] || props.name
   }
 
-  const getTip = () => {
-    const key =
-      props.driver === "common"
-        ? `storages.common.${props.name}-tips`
-        : `drivers.${props.driver}.${props.name}-tips`
-    const translated = t(key)
-    if (
-      translated &&
-      translated !== key &&
-      !translated.startsWith("drivers.") &&
-      !translated.startsWith("storages.")
-    ) {
-      return translated
+  const getTip = (): string => {
+    if (!props.driver) return ""
+    const translated = t(
+      `drivers.fields.${props.driver}.${props.name}`,
+      undefined,
+      KEY_MISSING,
+    )
+    if (translated !== KEY_MISSING) return translated
+    if (props.driver === "common") {
+      const common = t(
+        `storages.common.${props.name}-tips`,
+        undefined,
+        KEY_MISSING,
+      )
+      return common === KEY_MISSING ? "" : common
     }
-    return commonDriverTips[`${props.name}-tips`] || ""
+    // 后端声明了 help 却没有对应词条：显式提示，禁止回退英文原文
+    const metaHelp = (props.help ?? "").trim()
+    if (!metaHelp || PLACEHOLDER_HELPS.has(metaHelp)) return ""
+    return t("drivers.fields.__missing__", {
+      driver: props.driver,
+      field: props.name,
+    })
   }
 
   return (
@@ -240,7 +265,7 @@ const Item = (props: ItemProps) => {
           </Select>
         </Match>
       </Switch>
-      <Show when={props.help && getTip()}>
+      <Show when={getTip()}>
         <FormHelperText>{getTip()}</FormHelperText>
       </Show>
     </FormControl>

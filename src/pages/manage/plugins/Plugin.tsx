@@ -77,7 +77,7 @@ export function PluginListItem(props: PluginItemProps) {
             >
               <img
                 src={props.plugin.icon}
-                alt="icon"
+                alt={t("global.icon")}
                 style={{
                   width: "18px",
                   height: "18px",
@@ -102,7 +102,7 @@ export function PluginListItem(props: PluginItemProps) {
       </Td>
       <Td>
         <Text fontSize="$sm" color="$neutral10">
-          {props.plugin.author || "Community"}
+          {props.plugin.author || t("global.community")}
         </Text>
       </Td>
       <Td>
@@ -161,7 +161,7 @@ export function PluginGridItem(props: PluginItemProps) {
               >
                 <img
                   src={props.plugin.icon}
-                  alt="icon"
+                  alt={t("global.icon")}
                   style={{
                     width: "20px",
                     height: "20px",
@@ -196,7 +196,7 @@ export function PluginGridItem(props: PluginItemProps) {
         <HStack spacing="$2" fontSize="$xs" color="$neutral9">
           <span>v{props.plugin.version || "1.0.0"}</span>
           <span>•</span>
-          <span>{props.plugin.author || "Community"}</span>
+          <span>{props.plugin.author || t("global.community")}</span>
           <span>•</span>
           <Badge colorScheme="neutral">{props.plugin.type || "ui"}</Badge>
         </HStack>

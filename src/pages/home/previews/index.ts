@@ -314,7 +314,8 @@ export const getPreviews = (
   const iframePreviews = getIframePreviews(file.name)
   const matchedIframePreviews = iframePreviews.map((preview) => ({
     key: `iframe-${preview.key}`,
-    name: preview.key, // TODO: Add name field to backend
+    // 外部 iframe 预览没有可读名称，暂时用配置里的 key（如 Microsoft / Google）当显示名。
+    name: preview.key,
     component: generateIframePreview(preview.value),
   }))
   // Condition for iframe previews to respect the "preview_download_by_default" setting

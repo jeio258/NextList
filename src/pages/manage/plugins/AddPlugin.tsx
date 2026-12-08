@@ -282,7 +282,7 @@ const AddPlugin = () => {
                 >
                   <img
                     src={zipParsedManifest()?.icon}
-                    alt="plugin icon"
+                    alt={t("plugins.icon")}
                     style={{
                       width: "22px",
                       height: "22px",
@@ -330,7 +330,7 @@ const AddPlugin = () => {
             onChange={(e: any) => setHighPrivilege(e.target.checked)}
           />
           <Show when={highPrivilege()}>
-            <Badge colorScheme="danger">Root Access</Badge>
+            <Badge colorScheme="danger">{t("plugins.root_access")}</Badge>
           </Show>
         </HStack>
         <FormHelperText color="$neutral10" fontSize="$xs" mt="$0_5">

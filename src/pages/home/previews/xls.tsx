@@ -53,7 +53,7 @@ const ExcelViewerApp = () => {
       // 下载文件
       const response = await fetch(fileUrl)
       if (!response.ok) {
-        throw new Error("Failed to fetch Excel file")
+        throw new Error(t("home.preview.error_excel_fetch"))
       }
 
       const arrayBuffer = await response.arrayBuffer()

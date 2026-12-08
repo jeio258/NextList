@@ -1,4 +1,5 @@
 import { Upload, SetUpload } from "./types"
+import { t } from "~/app/i18n"
 import { r, pathDir } from "~/utils"
 
 // Create a speed calculator using closure
@@ -48,7 +49,7 @@ export const HttpDirectUpload: Upload = async (
 
   // If upload_info is null, direct upload is not supported - fallback to Stream
   if (!uploadInfo) {
-    throw new Error("Http Direct Upload not supported")
+    throw new Error(t("home.upload.error_http_direct_unsupported"))
   }
 
   // Upload file directly to storage
@@ -102,12 +103,16 @@ async function uploadSingle(
       if (xhr.status >= 200 && xhr.status < 300) {
         resolve(undefined)
       } else {
-        reject(new Error(`Upload failed with status ${xhr.status}`))
+        reject(
+          new Error(
+            t("home.upload.error_upload_failed_status", { status: xhr.status }),
+          ),
+        )
       }
     })
 
     xhr.addEventListener("error", () => {
-      reject(new Error("Upload failed"))
+      reject(new Error(t("home.upload.error_upload_failed")))
     })
 
     xhr.open(method, uploadURL)
@@ -158,13 +163,22 @@ async function uploadChunked(
           resolve()
         } else {
           reject(
-            new Error(`Upload chunk ${i + 1} failed with status ${xhr.status}`),
+            new Error(
+              t("home.upload.error_chunk_failed_status", {
+                index: i + 1,
+                status: xhr.status,
+              }),
+            ),
           )
         }
       })
 
       xhr.addEventListener("error", () => {
-        reject(new Error(`Upload chunk ${i + 1} failed`))
+        reject(
+          new Error(
+            t("home.upload.error_chunk_failed", { index: i + 1 }),
+          ),
+        )
       })
 
       xhr.open(method, uploadURL)

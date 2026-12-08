@@ -1300,14 +1300,22 @@
       "captcha_sign": "动态 Captcha 签名"
     },
     "username": "用户名/手机号",
+    "username-tips": "登录方式为用户名密码时，用户名必填",
     "password": "密码",
+    "password-tips": "登录方式为用户名密码时，密码必填",
     "refresh_token": "刷新令牌",
+    "refresh_token-tips": "登录方式为刷新令牌时，此项必填",
     "algorithms": "算法签名列表",
+    "algorithms-tips": "签名算法类型为内置算法摘要时，此项必填",
     "captcha_sign": "Captcha 签名",
+    "captcha_sign-tips": "签名算法类型为动态验证码签名时，此项必填",
     "timestamp": "时间戳",
+    "timestamp-tips": "签名算法类型为动态验证码签名时，此项必填，取当前时间戳",
     "captcha_token": "验证码 Token",
     "credit_key": "信任密钥",
+    "credit_key-tips": "信任密钥，部分场景登录时需要",
     "device_id": "设备 ID",
+    "root_folder_id": "根文件夹 ID",
     "client_id": "客户端 ID",
     "client_secret": "客户端密钥",
     "client_version": "客户端版本",
@@ -1316,6 +1324,7 @@
     "download_user_agent": "下载 User-Agent",
     "use_video_url": "优先使用视频媒体流直链",
     "space": "远程设备 ID",
+    "space-tips": "挂载远程设备时填写对应设备 ID，留空为个人云盘",
     "order_by": "排序字段",
     "order_direction": "排序方向"
   },
@@ -1505,7 +1514,6 @@
     "largeChannelType": "大文件频道类型",
     "largeChannelType-tips": "大文件频道类型：Hugging Face（直传）、telegram/cfr2/s3/discord（分片上传）",
     "largeChannelTypes": {
-      "": "",
       "cfr2": "Cfr2",
       "discord": "Discord",
       "huggingface": "HuggingFace",
@@ -1715,7 +1723,17 @@
     "YandexDisk": "Yandex Disk",
     "cloudflare_imgbed": "Cloudflare 图床",
     "BaiduNetdisk": "百度网盘",
-    "115Open": "115 Open"
+    "115Open": "115 Open",
+    "R2Binding": "R2 存储桶（绑定）",
+    "AListV3": "AListV3",
+    "CnbReleases": "CnbReleases",
+    "GitHubReleases": "GitHubReleases",
+    "CloudflareImgBed": "Cloudflare 图床",
+    "CloudreveV4": "CloudreveV4",
+    "BunnyStorage": "BunnyStorage",
+    "OnedriveSharelink": "OneDrive 分享链接",
+    "GuangYaPan": "GuangYaPan",
+    "139Cloud": "139 云盘"
   },
   "BaiduNetdisk": {
     "access_token": "访问令牌",
@@ -1774,5 +1792,292 @@
     "page_size-tips": "列表每页大小（1~1150）",
     "limit_rate": "请求限速",
     "limit_rate-tips": "所有 API 请求限速（[limit]r/1s），0 表示不限速"
+  },
+  "fields": {
+    "__missing__": "该字段暂未提供说明文案（驱动：{{driver}}，字段：{{field}}）",
+    "115Open": {
+      "access_token": "访问令牌（必填）。通过 115 开放平台获取；失效时自动用 refresh_token 刷新并持久化",
+      "limit_rate": "限制所有 API 请求速率（[limit]r/1s），0 表示不限速",
+      "page_size": "列表 API 每页数量（1~1150）",
+      "refresh_token": "刷新令牌（必填）。通过 115 开放平台获取；access_token 失效时自动刷新",
+      "root_id": "根文件夹 ID，默认 0（根目录）"
+    },
+    "123Pan": {
+      "access_token": "登录令牌（可选，自动持久化，无需手动填写）。只需填写上方 123 网盘手机号和密码，登录后会自动获取并保存，避免重复登录触发境外 IP 风控",
+      "platform": "平台标识头，随 API 请求一起发送",
+      "upload_thread": "上传并发线程数"
+    },
+    "139Cloud": {
+      "mail_cookies": "用于登录认证的 mail.139.com Cookie"
+    },
+    "189Cloud": {
+      "cookie": "如需验证码请填写 Cookie（若遇滑块验证码或设备锁，可在浏览器登录后复制 Cookie 填入）",
+      "password": "登录密码",
+      "root_folder_id": "根文件夹 ID，默认为 -11（个人云根目录）",
+      "username": "登录使用的手机号"
+    },
+    "AliDoc": {
+      "cookie": "钉钉文档网页 Cookie",
+      "root_folder_id": "根目录 dentry UUID（必填，为空会导致初始化失败；可从钉钉文档页面 URL 中复制）"
+    },
+    "AListV3": {
+      "forward_archive_requests": "将压缩包相关请求转发到上游服务器（NextList 未移植压缩包功能）",
+      "meta_password": "访问受密码保护的远端目录所需的密码",
+      "order_by": "在本地按该字段排序（对应 Go 的 Config().LocalSort）",
+      "pass_ip_to_upsteam": "将访问者 IP 透传给上游服务器（X-Forwarded-For / X-Real-Ip）",
+      "pass_ua_to_upsteam": "将访问者 User-Agent 透传给上游服务器",
+      "password": "登录密码，用于自动刷新 token",
+      "root_folder_path": "远端服务器上的根路径",
+      "token": "访问令牌；填写用户名后会通过 /api/auth/login 自动刷新",
+      "url": "远端 AList/OpenList 服务器地址，例如 https://pan.example.com",
+      "username": "留空则以游客身份访问"
+    },
+    "AliyundriveShare": {
+      "share_id": "分享 ID，即分享链接中 /s/ 之后的部分"
+    },
+    "BaiduNetdisk": {
+      "access_token": "访问令牌（必填）。通过 https://api.oplist.org/ 获取；令牌失效时，挂载会依据 refresh_token 通过在线 API 换新并持久化",
+      "custom_upload_part_size": "0 表示自动",
+      "upload_thread": "线程数范围 1~32",
+      "upload_timeout": "单分片上传超时（秒）",
+      "use_dynamic_upload_api": "动态获取上传 API 域名；开启后若获取失败会回退使用“上传 API”设置",
+      "use_online_api": "使用在线 API 刷新 token（无需 ClientID/ClientSecret）"
+    },
+    "BunnyStorage": {
+      "cdn_base_url": "可选的 CDN 拉取域名；留空时下载会携带 AccessKey 头经服务端代理",
+      "cdn_token_include_ip": "在 CDN token 中加入客户端 IP（支持不完整：NextList 驱动无法看到下载者 IP）",
+      "cdn_token_key": "CDN token 鉴权密钥（留空则不对 URL 签名）",
+      "endpoint": "存储接入节点主机名，例如 storage.bunnycdn.com 或 ny.storage.bunnycdn.com",
+      "placeholder": "用于模拟空文件夹的占位对象名称",
+      "root_folder_path": "要挂载的存储区内部路径，例如 /backup；\"/\" 表示存储区根目录",
+      "sign_url_expire": "CDN token 有效期（小时）",
+      "storage_zone_name": "Bunny.net 存储区名称"
+    },
+    "ChaoXingGroupDrive": {
+      "bbsid": "从自己新建的小组 URL 中获取（登录超星 → 个人空间 → 小组 → 新建小组，取 URL 中的 bbsid 参数）",
+      "cookie": "可不填；填写 user_name/password 后程序会自动登录获取并刷新",
+      "password": "超星密码",
+      "root_folder_id": "对应 Go 的 Config().DefaultRoot 为 \"-1\"",
+      "user_name": "超星账号（手机号/用户名）"
+    },
+    "CloudflareImgBed": {
+      "address": "图床服务的后端 API 地址，例如 https://img.example.com",
+      "largeChannelName": "大文件上传通道名称",
+      "largeChannelType": "大文件上传通道类型：Hugging Face（直传）、telegram/cfr2/s3/discord（分片上传）",
+      "smallChannelName": "普通文件（通常小于 20MB）上传通道名称",
+      "token": "鉴权 Token",
+      "uploadThread": "HuggingFace 分片直传的并发线程数"
+    },
+    "Cloudreve": {
+      "address": "Cloudreve 站点地址，例如 https://cloudreve.example.com",
+      "cookie": "cloudreve-session Cookie 值；填写用户名/密码后会自动登录刷新",
+      "custom_ua": "访问 Cloudreve 站点时使用的自定义 User-Agent",
+      "enable_thumb_and_folder_size": "获取缩略图（通过重定向探测）与文件夹大小（每次列目录会有额外请求）",
+      "password": "登录密码（用于刷新会话 Cookie）",
+      "root_folder_path": "Cloudreve 站点上的根路径（对应 Go 的 Config().DefaultRoot）",
+      "username": "登录用户名（用于刷新会话 Cookie）"
+    },
+    "CloudreveV4": {
+      "access_token": "Bearer 访问令牌（JWT）；会通过 refresh_token 或登录自动刷新",
+      "address": "Cloudreve v4 站点地址，例如 https://cloudreve.example.com",
+      "custom_ua": "访问 Cloudreve 站点时使用的自定义 User-Agent",
+      "enable_folder_size": "通过文件夹摘要获取文件夹大小（每个文件夹一次额外请求）",
+      "enable_thumb": "获取文件缩略图（每个文件一次额外请求）",
+      "enable_version_upload": "上传新版本而不是覆盖（关闭 Go 的 NoOverwriteUpload）",
+      "hide_uploading": "隐藏未完成上传会话的条目",
+      "order_by": "服务端排序字段",
+      "order_direction": "服务端排序方向",
+      "password": "登录密码（用于获取/刷新 token）",
+      "refresh_token": "刷新令牌；访问令牌刷新时会自动轮换",
+      "root_folder_path": "Cloudreve v4 站点上的根 URI（对应 Go 的 Config().DefaultRoot）；以 @share 结尾的路径会挂载匿名分享",
+      "username": "登录邮箱（用于获取/刷新 token）"
+    },
+    "CnbReleases": {
+      "default_branch": "新建 Release 的默认分支（未移植创建 Release 功能，该驱动为只读）",
+      "repo": "仓库路径，例如 group/repo",
+      "root_folder_id": "可选：指定单个 Release ID，此时存储根目录会直接列出该 Release 的附件",
+      "use_tag_name": "使用 tag 名称代替 Release 名称"
+    },
+    "Degoo": {
+      "access_token": "Degoo API 访问令牌，自动获取",
+      "password": "Degoo 账号密码",
+      "refresh_token": "用于自动续期的刷新令牌，自动获取",
+      "username": "Degoo 账号邮箱"
+    },
+    "Doge": {
+      "add_filename_to_disposition": "在下载链接的 Content-Disposition 头中加入文件名",
+      "bucket": "存储桶（Bucket）名称",
+      "custom_host": "下载链接使用的自定义 CDN/加速域名（留空则使用 Endpoint）",
+      "direct_upload_host": "客户端直传使用的自定义域名（留空则复用 Endpoint）",
+      "download_via_proxy": "下载始终经服务端转发而不使用预签名链接（CSTCloud/i-harbor 建议开启）",
+      "enable_custom_host_presign": "同时使用自定义域名对下载链接签名",
+      "enable_direct_upload": "允许浏览器通过预签名 PUT URL 直接上传",
+      "endpoint": "S3 接入节点（Endpoint），例如 s3.cstcloud.cn 或 s3.us-east-1.amazonaws.com",
+      "force_path_style": "使用 http://endpoint/bucket/path 形式的路径（MinIO/CSTCloud 通常需要开启）",
+      "list_object_version": "ListObjects API 版本",
+      "placeholder": "用于模拟空文件夹的占位对象名称",
+      "region": "区域（Region），例如 us-east-1（部分服务商接受任意非空值）",
+      "remove_bucket": "从下载路径中移除存储桶名称（Endpoint 已包含存储桶时使用）",
+      "root_folder_path": "要挂载的存储桶内部路径，例如 /backup；\"/\" 表示存储桶根目录",
+      "session_token": "可选的临时会话令牌（STS）",
+      "sign_url_expire": "预签名链接有效期（小时，最长 24 小时，受 i-harbor 限制）",
+      "user_agent": "请求 S3 API 时发送的自定义 User-Agent 头"
+    },
+    "Doubao": {
+      "limit_rate": "限制所有 API 请求速率（[limit]r/1s）"
+    },
+    "Dropbox": {
+      "api_url_address": "启用在线 API 时使用的中转地址",
+      "client_id": "没有则留空",
+      "client_secret": "没有则留空",
+      "root_folder_path": "要挂载的 Dropbox 路径，例如 /backup；留空表示 Dropbox 根目录",
+      "RootNamespaceId": "初始化时自动探测；仅团队账号需要关注",
+      "use_online_api": "通过在线 API 中转刷新 token，无需 client_id/client_secret"
+    },
+    "Emby": {
+      "url": "例如 http://127.0.0.1:8096"
+    },
+    "FebBox": {
+      "page_size": "FebBox 驱动列表 API 的每页数量",
+      "user_ip": "下载链接使用的用户 IP，可用于加速下载"
+    },
+    "GitHub API": {
+      "gh_proxy": "GitHub 代理，例如 https://ghproxy.net/raw.githubusercontent.com",
+      "ref": "分支、tag 或 commit SHA，默认使用默认分支"
+    },
+    "GitHubReleases": {
+      "gh_proxy": "GitHub 代理，例如 https://ghproxy.net/https://github.com 或 https://gh-proxy.com/https://github.com",
+      "max_page": "最多抓取页数（0 表示不限），仅在“显示所有版本”时生效",
+      "per_page": "每页 Release 数量（最大 100），仅在“显示所有版本”时生效",
+      "repo_structure": "格式：structure:[path:]org/repo",
+      "show_all_version": "显示所有版本",
+      "show_readme": "显示 README、LICENSE 文件",
+      "show_source_code": "显示源码包（zip/tar.gz）",
+      "token": "GitHub token，用于访问私有仓库或提升速率上限"
+    },
+    "GooglePhoto": {
+      "root_folder_id": "填写 \"root\" 显示虚拟根目录（all / albums / share_albums）；填写相册 ID 可直接打开某个相册",
+      "show_archive": "仅为与 Go 表单保持一致；Go 驱动不会读取该项"
+    },
+    "GuangYaPan": {
+      "access_token": "Bearer 访问令牌（已提供 refresh_token 时可留空）",
+      "captcha_token": "/v1/auth/verification 需要的验证码 token",
+      "client_id": "光雅盘 API 的 Client ID，必填",
+      "device_id": "可选的自定义设备 ID（32 位十六进制字符），留空则自动生成",
+      "device_sign": "可选的自定义 X-Device-Sign 头（留空则由 device_id 生成）",
+      "order_by": "文件列表使用的排序字段",
+      "phone_number": "短信登录手机号，例如 +86 13800000000",
+      "refresh_token": "用于自动登录/自动刷新的刷新令牌",
+      "root_path": "光雅盘云盘中的完整路径",
+      "send_code": "置为 true 并保存即可发送短信验证码，发送后会自动重置为 false",
+      "sort_type": "文件列表使用的排序方向",
+      "verification_id": "发送短信验证码后自动生成；请勿手动修改",
+      "verify_code": "配合手机号使用的短信验证码；填写后保存即可完成登录"
+    },
+    "KodBox": {
+      "address": "KodBox 地址，例如 http://127.0.0.1:8080"
+    },
+    "Lanzou": {
+      "account": "账号（手机号/UID），仅 account 模式需填写",
+      "baseUrl": "基本 API 域名",
+      "cookie": "登录 Cookie（含 ylogin、phpdisk_info 等），cookie 模式需填写；有效期约 15 天",
+      "password": "密码，仅 account 模式需填写",
+      "repair_file_info": "通过 HEAD 请求修正文件精确大小与修改时间（WebDAV 推荐开启）",
+      "root_folder_id": "根文件夹 ID / 分享 ID（个人盘默认 -1，分享链接填分享 ID 如 b00xxxx）",
+      "share_password": "提取码 / 访问密码（无密码留空）",
+      "shareUrl": "分享页面解析域名"
+    },
+    "LenovoNasShare": {
+      "host": "可以改为你的局域网地址",
+      "share_id": "分享链接中最后一个 / 之后的部分",
+      "share_pwd": "分享链接的密码"
+    },
+    "MediaFire": {
+      "session_token": "MediaFire API 的可选项，可从 Cookie 自动获取"
+    },
+    "Misskey": {
+      "endpoint": "Misskey 实例地址，例如 https://misskey.io"
+    },
+    "NeteaseMusic": {
+      "song_limit": "默认只获取 200 首歌曲"
+    },
+    "OnedriveSharelink": {
+      "enable_direct_upload": "允许直接上传到 OneDrive，不经过 NextList 中转",
+      "password": "分享链接密码（公开链接留空）",
+      "root_folder_path": "要挂载的分享内部路径；留空或 / 表示挂载分享根目录",
+      "url": "OneDrive/SharePoint 分享链接地址"
+    },
+    "OpenListShare": {
+      "sid": "分享 ID，即分享链接中 /s/ 之后的部分",
+      "url": "OpenList 实例地址，例如 https://example.com"
+    },
+    "R2Binding": {
+      "binding": "wrangler.toml 中 [[r2_buckets]] 的 binding 变量名，代码里通过 env.<名字> 访问",
+      "prefix": "可选：只映射存储桶内的某个前缀目录"
+    },
+    "S3": {
+      "add_filename_to_disposition": "在下载链接的 Content-Disposition 头中加入文件名",
+      "bucket": "存储桶（Bucket）名称",
+      "custom_host": "下载链接使用的自定义 CDN/加速域名（留空则使用 Endpoint）",
+      "direct_upload_host": "客户端直传使用的自定义域名（留空则复用 Endpoint）",
+      "download_via_proxy": "下载始终经服务端转发而不使用预签名链接（CSTCloud/i-harbor 建议开启）",
+      "enable_custom_host_presign": "同时使用自定义域名对下载链接签名",
+      "enable_direct_upload": "允许浏览器通过预签名 PUT URL 直接上传",
+      "endpoint": "S3 接入节点（Endpoint），例如 s3.cstcloud.cn 或 s3.us-east-1.amazonaws.com",
+      "force_path_style": "使用 http://endpoint/bucket/path 形式的路径（MinIO/CSTCloud 通常需要开启）",
+      "list_object_version": "ListObjects API 版本",
+      "placeholder": "用于模拟空文件夹的占位对象名称",
+      "region": "区域（Region），例如 us-east-1（部分服务商接受任意非空值）",
+      "remove_bucket": "从下载路径中移除存储桶名称（Endpoint 已包含存储桶时使用）",
+      "root_folder_path": "要挂载的存储桶内部路径，例如 /backup；\"/\" 表示存储桶根目录",
+      "session_token": "可选的临时会话令牌（STS）",
+      "sign_url_expire": "预签名链接有效期（小时，最长 24 小时，受 i-harbor 限制）",
+      "user_agent": "请求 S3 API 时发送的自定义 User-Agent 头"
+    },
+    "Seafile": {
+      "address": "Seafile 服务器地址，例如 https://seafile.example.com",
+      "password": "应用密码 / 用于 token 鉴权的密码",
+      "repo_pwd": "加密资料库的密码",
+      "token": "可选：直接使用 API token，而不填写用户名/密码"
+    },
+    "Teldrive": {
+      "chunk_size": "分片大小（MiB）",
+      "cookie": "access_token=xxx",
+      "random_chunk_name": "随机分片名称",
+      "upload_concurrency": "上传请求并发数",
+      "url": "Teldrive 实例地址，例如 https://teldrive.com",
+      "use_share_link": "获取直链时创建分享链接以支持 302 跳转；关闭后需要启用 Web 代理"
+    },
+    "Thunder": {
+      "credit_key": "登录用的 credit key",
+      "device_id": "32 位十六进制字符",
+      "space": "远端设备的设备 ID"
+    },
+    "ThunderExpert": {
+      "credit_key": "登录用的 credit key",
+      "password": "登录类型为 user 时必填",
+      "refresh_token": "登录类型为 refresh_token 时必填",
+      "space": "远端设备的设备 ID",
+      "username": "登录类型为 user 时必填"
+    },
+    "UC": {
+      "use_transcoding_address": "可观看转码后的视频并支持 302 跳转"
+    },
+    "USS": {
+      "anti_theft_chain_token": "防盗链 token（防盗链密钥），留空则不对 URL 签名",
+      "endpoint": "例如 v0.api.upyun.com",
+      "sign_url_expire": "签名 URL 有效期（小时）"
+    },
+    "WebDav": {
+      "address": "WebDAV 服务器地址，例如 https://example.com/dav/"
+    },
+    "WoPan": {
+      "family_id": "想使用个人云盘则留空"
+    },
+    "WPS": {
+      "cookie": "WPS 云盘网页 Cookie（登录 account.kdocs.cn 后从浏览器复制）",
+      "custom_ua": "请求 API 与下载链接时使用的自定义 User-Agent",
+      "root_folder_path": "根路径，例如 /<群组名>/子目录（第一段必须是群组名）"
+    }
   }
 }

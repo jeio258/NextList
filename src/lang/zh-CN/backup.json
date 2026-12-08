@@ -1,0 +1,33 @@
+{
+  "log": {
+    "setting_applied": "已应用设置 [{{key}}]",
+    "setting_created": "已创建设置 [{{key}}]",
+    "setting_failed": "设置 [{{key}}] 失败：{{error}}",
+    "settings_applied": "已应用 {{count}} 项设置",
+    "no_settings": "备份中没有设置项",
+    "user_created": "已创建用户 [{{username}}]（保留密码哈希）",
+    "user_updated": "已更新用户 [{{username}}]",
+    "user_skipped": "用户 [{{username}}] 已存在，跳过",
+    "user_failed": "用户 [{{username}}] 失败：{{error}}",
+    "no_users": "备份中没有用户",
+    "no_importable_users": "备份中没有可导入的用户",
+    "storage_imported": "已导入存储 [{{path}}]（{{driver}}）",
+    "unsupported_driver": "已导入存储 [{{path}}]（{{driver}}），已停用 — NextList 不支持该驱动",
+    "storage_updated": "已更新存储 [{{path}}]",
+    "storage_skipped": "存储 [{{path}}] 已存在，跳过",
+    "storage_invalid": "存储 [{{path}}] 无效，跳过",
+    "storage_failed": "存储 [{{path}}] 失败：{{error}}",
+    "no_storages": "备份中没有存储",
+    "meta_created": "已创建元数据 [{{path}}]",
+    "meta_updated": "已更新元数据 [{{path}}]",
+    "meta_skipped": "元数据 [{{path}}] 已存在，跳过",
+    "meta_invalid": "元数据 [{{path}}] 无效，跳过",
+    "meta_failed": "元数据 [{{path}}] 失败：{{error}}",
+    "no_metas": "备份中没有元数据",
+    "share_created": "已创建分享 [{{id}}]",
+    "share_skipped": "分享 [{{id}}] 已存在或无效，跳过",
+    "share_failed": "分享 [{{id}}] 失败：{{error}}",
+    "shares_not_importable": "备份中有 {{count}} 个分享，OpenList 格式无法导入，已跳过",
+    "done": "完成"
+  }
+}

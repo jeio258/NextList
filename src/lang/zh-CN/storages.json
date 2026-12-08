@@ -55,7 +55,10 @@
     "status": {
       "work": "正常运作",
       "exception": "异常",
-      "disabled": "已禁用"
+      "disabled": "已禁用",
+      "checking": "检测中",
+      "cached": "已缓存 {{time}}",
+      "checked_at": "上次检测 {{time}}"
     }
   },
   "other": {

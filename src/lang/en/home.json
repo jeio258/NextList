@@ -14,6 +14,8 @@
   },
   "preview": {
     "download": "Download",
+    "previous": "Previous",
+    "next": "Next",
     "failed_load_img": "Failed to load image",
     "open_with": "Open with ...",
     "play_with": "Play with ...",
@@ -30,6 +32,29 @@
     "exit_fullview": "Exit Full view",
     "auto_fit": "Auto fit",
     "reset_zoom": "Reset zoom",
+    "info": "Info",
+    "zoom_in": "Zoom in",
+    "zoom_out": "Zoom out",
+    "fit_page": "Fit page",
+    "fit_height": "Fit height",
+    "fit_width": "Fit width",
+    "rotate_left": "Rotate left",
+    "rotate_right": "Rotate right",
+    "open_in_new_tab": "Open in new tab",
+    "qr_code_alt": "QR code of the download link",
+    "show_all_players": "Show all players",
+    "no_transcoding_video": "No transcoded video found",
+    "error_wasm_load": "WASM load failed",
+    "error_file_fetch": "File fetch failed",
+    "error_decode_image": "No decodable image",
+    "error_docx_not_loaded": "Document preview library not loaded",
+    "error_doc_fetch": "Failed to fetch document file",
+    "error_excel_fetch": "Failed to fetch Excel file",
+    "error_no_content": "No content",
+    "error_invalid_url_file": "Invalid .url file: no URL found",
+    "error_jquery_not_loaded": "jQuery not loaded",
+    "failed_load_katex": "Failed to load KaTeX CSS, math formulas will not be rendered",
+    "failed_load_mermaid": "Failed to load Mermaid JS, diagrams will not be rendered",
     "names": {
       "download": "Direct Download",
       "html": "HTML Render",
@@ -90,13 +115,6 @@
     "new_file": "New File",
     "input_filename": "Input filename",
     "cancel_select": "Cancel Select",
-    "delete_policy": {
-      "delete_on_upload_succeed": "Delete on upload succeed",
-      "delete_on_upload_failed": "Delete on upload failed",
-      "delete_never": "Never delete",
-      "delete_always": "Always delete",
-      "upload_download_stream": "Download stream direct upload"
-    },
     "download": "Download",
     "batch_download": "Batch Download",
     "package_download": "Package Download",
@@ -134,7 +152,19 @@
     "success": "Success",
     "error": "Error",
     "back": "Back to Upload",
-    "clear_done": "Clear Done"
+    "clear_done": "Clear Done",
+    "methods": {
+      "http_direct": "HTTP Direct",
+      "stream": "Stream",
+      "form": "Form",
+      "chunked": "Chunked"
+    },
+    "error_http_direct_unsupported": "HTTP direct upload is not supported by this storage",
+    "error_upload_failed": "Upload failed",
+    "error_upload_failed_status": "Upload failed with status {{status}}",
+    "error_chunk_failed": "Upload chunk {{index}} failed",
+    "error_chunk_failed_status": "Upload chunk {{index}} failed with status {{status}}",
+    "error_multipart_init": "Multipart upload request failed"
   },
   "local_settings": {
     "show_folder_in_image_view": "Show folder in image view",
@@ -202,7 +232,9 @@
     "fetching_struct_failed": "Failed to fetch folder structure",
     "downloading": "Downloading files, don't close or refresh the page",
     "failed": "Failed to package download",
-    "success": "Download completed"
+    "success": "Download completed",
+    "fetching": "Fetching",
+    "fetch_failed": "Failed to fetch {{name}}: {{status}} {{statusText}}"
   },
   "footer": {
     "powered_by": "Powered by NextList",
@@ -217,11 +249,15 @@
       "file": "File"
     }
   },
+  "pagination": {
+    "previous": "Previous",
+    "next": "Next"
+  },
+  "layout_switch": "Switch layout",
   "fetching_settings_failed": "Failed fetching settings: ",
   "get_current_user_failed": "Failed get current user: ",
   "Loading storage, please wait": "Loading storage, please wait",
   "conflict_policy": {
-    "cancel_if_exists": "Cancel if file exists",
     "overwrite_existing": "Overwrite existing files",
     "skip_existing": "Skip existing files",
     "merge": "Only Copy new files and subdirectories"

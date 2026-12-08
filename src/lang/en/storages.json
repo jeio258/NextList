@@ -48,13 +48,17 @@
       "back": "Folders at Bottom"
     },
     "enable_sign": "Enable sign",
-    "disable_index": "Disable index"
+    "disable_index": "Disable index",
+    "check": "Check"
   },
   "table_fields": {
     "status": {
       "work": "Working",
       "exception": "Error",
-      "disabled": "Disabled"
+      "disabled": "Disabled",
+      "checking": "Checking",
+      "cached": "Cached {{time}}",
+      "checked_at": "Last checked {{time}}"
     }
   },
   "other": {
