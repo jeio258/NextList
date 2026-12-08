@@ -9,6 +9,7 @@ import { portedDriverConfigs } from "../drivers/registry"
 import { registerCompatRoutes } from "./compat"
 import {
   checkAllStorages,
+  scheduleStorageHealthCheck,
   checkStorageById,
   StorageHealthResult,
 } from "../internal/op/health"
@@ -17,6 +18,7 @@ import {
   clearOpLogs,
   getOpLogStats,
 } from "../internal/model/oplog"
+import zhDriverLabels from "../../lang/zh-CN/drivers.json"
 
 export const adminRouter = new Hono()
 
@@ -108,12 +110,16 @@ adminRouter.post("/storage/create", async (c) => {
     modified: new Date().toISOString(),
   }
   db.storages.push(newStorage)
+  // Probe first, persist once: 探测与首次保存合并成单次 KV 写
   await saveDb(db, c.env)
-  // Probe the new storage immediately so the UI reflects reality instead of
-  // a hardcoded "work". The storage is kept either way (import flows rely
-  // on that); a broken config shows up as "exception" + error message.
-  const probe = await checkStorageById(newStorage.id, c.env)
-  if (probe) applyHealthResultInline(newStorage, probe)
+  // 探测不再阻塞保存：结果异步回填（Workers 用 waitUntil 保活）
+  scheduleStorageHealthCheck(newStorage.id, c.env, {
+    waitUntil: (p) => {
+      try {
+        c.executionCtx.waitUntil(p)
+      } catch {}
+    },
+  })
   return c.json({ code: 200, message: "success", data: newStorage })
 })
 
@@ -157,10 +163,16 @@ adminRouter.post("/storage/update", async (c) => {
       mount_path: mountPath,
       modified: new Date().toISOString(),
     }
-    await saveDb(db, c.env)
     // Re-probe after edits (fixed credentials should clear "exception",
-    // broken ones should surface immediately).
-    await checkStorageById(body.id, c.env)
+    // broken ones should surface immediately) and persist both in one write.
+    await saveDb(db, c.env)
+    scheduleStorageHealthCheck(body.id, c.env, {
+      waitUntil: (p) => {
+        try {
+          c.executionCtx.waitUntil(p)
+        } catch {}
+      },
+    })
   }
   return c.json({ code: 200, message: "success", data: null })
 })
@@ -179,10 +191,16 @@ adminRouter.post("/storage/enable", async (c) => {
   const s = db.storages.find((s: any) => s.id === id)
   if (s) {
     s.disabled = false
-    await saveDb(db, c.env)
     // Probe right away: the row just left "disabled" and must not flash a
     // stale "work"/"exception" verdict from before it was disabled.
-    await checkStorageById(id, c.env)
+    await saveDb(db, c.env)
+    scheduleStorageHealthCheck(id, c.env, {
+      waitUntil: (p) => {
+        try {
+          c.executionCtx.waitUntil(p)
+        } catch {}
+      },
+    })
   }
   return c.json({ code: 200, message: "success", data: null })
 })
@@ -203,7 +221,9 @@ adminRouter.post("/storage/disable", async (c) => {
 // POST /api/admin/storage/check?id=N — probe one storage and persist status.
 adminRouter.post("/storage/check", async (c) => {
   const id = parseInt(c.req.query("id") || "0", 10)
-  const result = await checkStorageById(id, c.env)
+  const result = await checkStorageById(id, c.env, {
+    bypass: c.req.query("bypass") === "1",
+  })
   if (!result) {
     return c.json({ code: 404, message: "storage not found", data: null })
   }
@@ -212,7 +232,9 @@ adminRouter.post("/storage/check", async (c) => {
 
 // POST /api/admin/storage/check_all — probe every storage sequentially.
 adminRouter.post("/storage/check_all", async (c) => {
-  const results = await checkAllStorages(c.env)
+  const results = await checkAllStorages(c.env, {
+    bypass: c.req.query("bypass") === "1",
+  })
   return c.json({ code: 200, message: "success", data: results })
 })
 
@@ -315,6 +337,7 @@ adminRouter.get("/driver/names", (c) => {
       "Doubao",
       // Object storage (S3-compatible)
       "S3",
+      "R2Binding",
       "Doge",
     ],
   })
@@ -1429,11 +1452,25 @@ const driverConfigs: Record<string, any> = {
   ...portedDriverConfigs,
 }
 
+const driverLabels = ((zhDriverLabels as any).drivers || {}) as Record<
+  string,
+  unknown
+>
+
+function driverLabel(name: string): string {
+  const label = driverLabels[name]
+  return typeof label === "string" && label ? label : name
+}
+
 adminRouter.get("/driver/list", (c) => {
+  const data = Object.keys(driverConfigs).map((name) => ({
+    name,
+    label: driverLabel(name),
+  }))
   return c.json({
     code: 200,
     message: "success",
-    data: driverConfigs,
+    data,
   })
 })
 

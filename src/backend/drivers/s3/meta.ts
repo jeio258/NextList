@@ -6,6 +6,7 @@
 
 export const s3DriverConfig = {
   name: "S3",
+  label: "S3",
   default_mount_path: "/s3",
   common: [
     {
@@ -194,6 +195,7 @@ export const s3DriverConfig = {
 export const dogeDriverConfig = {
   ...s3DriverConfig,
   name: "Doge",
+  label: "Doge",
   default_mount_path: "/doge",
   config: {
     ...s3DriverConfig.config,

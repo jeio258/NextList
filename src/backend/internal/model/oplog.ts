@@ -1,13 +1,12 @@
 /**
- * 文件操作日志 (Operation Log)
+ * 文件操作日志 (Operation Log)：谁在什么时候对哪个文件做了什么。
  *
- * 与主配置（nextlist_config）隔离，单独存储在 KV 键 nextlist_op_logs 中。
- * 记录"谁（账号）在什么时候对哪个文件做了什么"，供管理员后台查询。
- *
- * 存储策略：
- * - 内存缓存（进程内快速读取，跨请求共享）
- * - 异步批量持久化到 KV（写合并，避免高频文件操作打爆 KV 配额）
- * - 环形裁剪：最多保留 MAX_ENTRIES 条，防止 KV 值无限膨胀
+ * 存储后端按优先级自动选择：
+ *   1. D1（nl_oplogs 表）—— 纯 D1 部署下唯一能跨实例可见的选择
+ *   2. KV（nextlist_op_logs 单键）—— 无 D1 时的兼容路径
+ *   3. 内存 —— 两者都没有时仅保留当前实例
+ * 进程内还有一份缓存供查询；写入按 15s 合并落盘（OPLOG_FLUSH_MS 可调），
+ * 表/键内最多保留 MAX_ENTRIES 条（环形裁剪）。
  */
 
 export interface OpLogEntry {
@@ -37,8 +36,19 @@ export interface OpLogEntry {
 }
 
 const OPLOG_KV_KEY = "nextlist_op_logs"
+const OPLOG_TABLE = "nl_oplogs"
+import { kvGetJson, kvPutJson } from "./kv"
+import { detectD1Binding } from "./store"
+import { getEnvCtx } from "./db"
+
 const MAX_ENTRIES = 5000
-const FLUSH_INTERVAL_MS = 3000
+// 3s 一写对 KV 配额太贵（文件操作频繁时相当于持续写），默认 15s，可调
+const DEFAULT_FLUSH_INTERVAL_MS = 15000
+function flushIntervalMs(): number {
+  const raw =
+    typeof process !== "undefined" ? Number(process.env.OPLOG_FLUSH_MS || 0) : 0
+  return raw > 0 ? raw : DEFAULT_FLUSH_INTERVAL_MS
+}
 
 // ---- 进程内缓存 ----
 let memoryLogs: OpLogEntry[] = []
@@ -46,6 +56,11 @@ let loaded = false
 let pendingFlush: Promise<void> | null = null
 let dirty = false
 let lastFlushAt = 0
+// 需要落盘的 id（D1/KV 都只写这些，避免每次整表重写）
+const dirtyIds = new Set<string>()
+const readyOplogD1 = new WeakSet<object>()
+// 内存环形裁剪掉条目后才需要执行 D1 的 DELETE 裁剪，避免每次写都跑子查询
+let needsPrune = false
 
 function generateId(): string {
   if (typeof crypto !== "undefined" && crypto.randomUUID) {
@@ -55,76 +70,124 @@ function generateId(): string {
 }
 
 /** 读取 KV（独立键，与主配置隔离） */
-async function loadFromKv(env?: any): Promise<OpLogEntry[]> {
-  try {
-    const { getKvBinding } = await import("./db")
-    const kvInfo = await getKvBinding(env)
-    if (kvInfo.mode === "none" || !kvInfo.binding) return []
-    const { binding, mode } = kvInfo
-
-    let val: any = null
-    if (mode === "blob") {
-      val = await binding.get(OPLOG_KV_KEY)
-    } else {
-      try {
-        val = await binding.get(OPLOG_KV_KEY, "text")
-      } catch {
-        val = await binding.get(OPLOG_KV_KEY)
-      }
-    }
-    if (val && typeof val.text === "function") val = await val.text()
-    if (!val) return []
-    const parsed = typeof val === "string" ? JSON.parse(val) : val
-    return Array.isArray(parsed) ? parsed : []
-  } catch (err) {
-    console.warn("[OpLog] Failed to load logs from KV:", err)
-    return []
-  }
+function resolveEnv(env?: any): any {
+  return env || getEnvCtx() || (typeof process !== "undefined" ? process.env : {})
 }
 
-/** 整体写回 KV */
-async function saveToKv(env?: any): Promise<boolean> {
-  try {
-    const { getKvBinding } = await import("./db")
-    const kvInfo = await getKvBinding(env)
-    if (kvInfo.mode === "none" || !kvInfo.binding) return false
-    const { binding, mode } = kvInfo
-    const payload = JSON.stringify(memoryLogs)
+function d1Of(env?: any): any | null {
+  return detectD1Binding(resolveEnv(env))
+}
 
-    if (mode === "blob") {
-      if (typeof binding.setJSON === "function") {
-        await binding.setJSON(OPLOG_KV_KEY, memoryLogs)
-        return true
-      }
-      if (typeof binding.set === "function") {
-        await binding.set(OPLOG_KV_KEY, payload)
-        return true
-      }
+async function ensureOplogTable(d1: any): Promise<void> {
+  if (readyOplogD1.has(d1)) return
+  await d1
+    .prepare(
+      `CREATE TABLE IF NOT EXISTS ${OPLOG_TABLE} (id TEXT PRIMARY KEY, ts TEXT NOT NULL, doc TEXT NOT NULL)`,
+    )
+    .run()
+  readyOplogD1.add(d1)
+}
+
+async function loadFromStore(env?: any): Promise<OpLogEntry[]> {
+  const d1 = d1Of(env)
+  if (d1) {
+    try {
+      await ensureOplogTable(d1)
+      const res = await d1
+        .prepare(`SELECT doc FROM ${OPLOG_TABLE} ORDER BY ts DESC LIMIT ?`)
+        .bind(MAX_ENTRIES)
+        .all()
+      return (res?.results || [])
+        .map((row: any) => {
+          try {
+            return JSON.parse(row.doc) as OpLogEntry
+          } catch {
+            return null
+          }
+        })
+        .filter(Boolean)
+        .reverse() as OpLogEntry[]
+    } catch (err) {
+      console.warn("[OpLog] D1 load failed:", err)
+      return []
     }
-    if (typeof binding.put === "function") {
-      await binding.put(OPLOG_KV_KEY, payload)
-      return true
-    }
-    if (typeof binding.set === "function") {
-      await binding.set(OPLOG_KV_KEY, payload)
-      return true
-    }
-    return false
-  } catch (err) {
-    console.warn("[OpLog] Failed to persist logs to KV:", err)
-    return false
   }
+  const parsed = await kvGetJson<OpLogEntry[]>(OPLOG_KV_KEY, resolveEnv(env))
+  return Array.isArray(parsed) ? parsed : []
+}
+
+async function persistToStore(env?: any): Promise<boolean> {
+  const d1 = d1Of(env)
+  if (d1) {
+    try {
+      await ensureOplogTable(d1)
+      const statements: any[] = []
+      for (const id of dirtyIds) {
+        const entry = memoryLogs.find((l) => l.id === id)
+        if (!entry) continue
+        statements.push(
+          d1
+            .prepare(
+              `INSERT OR REPLACE INTO ${OPLOG_TABLE} (id, ts, doc) VALUES (?, ?, ?)`,
+            )
+            .bind(entry.id, entry.timestamp, JSON.stringify(entry)),
+        )
+      }
+      // 环形裁剪：只在内存确实丢弃过条目时才执行
+      if (needsPrune) {
+        statements.push(
+          d1
+            .prepare(
+              `DELETE FROM ${OPLOG_TABLE} WHERE id NOT IN (SELECT id FROM ${OPLOG_TABLE} ORDER BY ts DESC LIMIT ?)`,
+            )
+            .bind(MAX_ENTRIES),
+        )
+        needsPrune = false
+      }
+      for (let i = 0; i < statements.length; i += 50) {
+        await d1.batch(statements.slice(i, i + 50))
+      }
+      dirtyIds.clear()
+      return true
+    } catch (err) {
+      console.warn("[OpLog] D1 persist failed:", err)
+      return false
+    }
+  }
+
+  const ok = await kvPutJson(OPLOG_KV_KEY, memoryLogs, resolveEnv(env))
+  if (!ok) console.warn("[OpLog] Failed to persist logs to KV")
+  if (ok) dirtyIds.clear()
+  return ok
+}
+
+async function clearStore(env?: any): Promise<boolean> {
+  const d1 = d1Of(env)
+  if (d1) {
+    try {
+      await ensureOplogTable(d1)
+      await d1.prepare(`DELETE FROM ${OPLOG_TABLE}`).run()
+      dirtyIds.clear()
+      return true
+    } catch (err) {
+      console.warn("[OpLog] D1 clear failed:", err)
+      return false
+    }
+  }
+  const info = await kvGetJson<OpLogEntry[]>(OPLOG_KV_KEY, resolveEnv(env))
+  void info
+  return persistToStore(env)
 }
 
 /**
  * 带节流的异步落盘：日志写入不阻塞业务请求；
- * 至少间隔 FLUSH_INTERVAL_MS 才真正写一次 KV，中间的写入合并进内存。
+ * 至少间隔 flushIntervalMs() 才真正写一次 KV，中间的写入合并进内存。
  */
 function scheduleFlush(env?: any): void {
   dirty = true
   const now = Date.now()
   const elapsed = now - lastFlushAt
-  const delay = Math.max(0, FLUSH_INTERVAL_MS - elapsed)
+  const delay = Math.max(0, flushIntervalMs() - elapsed)
   if (pendingFlush) return
   pendingFlush = new Promise<void>((resolve) => {
     setTimeout(async () => {
@@ -132,20 +195,18 @@ function scheduleFlush(env?: any): void {
       if (!dirty) return resolve()
       dirty = false
       lastFlushAt = Date.now()
-      await saveToKv(env)
+      await persistToStore(env)
       resolve()
     }, delay)
   })
 }
 
-/** 确保内存缓存已从 KV 加载（首次访问时拉取一次） */
+/** 确保内存缓存已从存储加载（首次访问时拉取一次） */
 export async function ensureOpLogsLoaded(env?: any): Promise<void> {
   if (loaded) return
   loaded = true
-  const kvLogs = await loadFromKv(env)
-  if (kvLogs.length > 0) {
-    memoryLogs = kvLogs
-  }
+  const stored = await loadFromStore(env)
+  if (stored.length > 0) memoryLogs = stored.slice(-MAX_ENTRIES)
 }
 
 /**
@@ -174,8 +235,18 @@ export async function logOp(
     memoryLogs.push(full)
     if (memoryLogs.length > MAX_ENTRIES) {
       memoryLogs = memoryLogs.slice(-MAX_ENTRIES)
+      needsPrune = true
     }
-    scheduleFlush(env)
+    dirtyIds.add(full.id)
+    // D1 模式下立即落盘：Workers 的 setTimeout 在响应结束后可能被冻结，
+    // 15s 延迟落盘会导致后台"看不到日志"。D1 本来按行计费，一两次写入很便宜。
+    if (d1Of(env)) {
+      dirty = false
+      lastFlushAt = Date.now()
+      await persistToStore(env)
+    } else {
+      scheduleFlush(env)
+    }
   } catch (err) {
     console.warn("[OpLog] Failed to log operation:", err)
   }
@@ -193,13 +264,144 @@ export interface OpLogQueryFilters {
   per_page?: number
 }
 
+const MAX_PER_PAGE = 200
+const DEFAULT_PER_PAGE = 30
+
+function normalizePaging(filters: OpLogQueryFilters): {
+  page: number
+  perPage: number
+} {
+  const page = Math.max(1, parseInt(String(filters.page)) || 1)
+  const perPage = Math.min(
+    MAX_PER_PAGE,
+    Math.max(1, parseInt(String(filters.per_page)) || DEFAULT_PER_PAGE),
+  )
+  return { page, perPage }
+}
+
+function todayStartIso(): string {
+  const todayStart = new Date()
+  todayStart.setHours(0, 0, 0, 0)
+  return todayStart.toISOString()
+}
+
+function parseDocs(rows: any[]): OpLogEntry[] {
+  const out: OpLogEntry[] = []
+  for (const row of rows) {
+    try {
+      out.push(JSON.parse(row.doc) as OpLogEntry)
+    } catch {
+      // 单行损坏不应让整页查询失败
+    }
+  }
+  return out
+}
+
+function buildD1Where(filters: OpLogQueryFilters): {
+  clause: string
+  bindings: any[]
+} {
+  const conditions: string[] = []
+  const bindings: any[] = []
+  if (filters.username) {
+    conditions.push("lower(json_extract(l.doc, '$.username')) = ?")
+    bindings.push(filters.username.toLowerCase())
+  }
+  if (filters.action) {
+    conditions.push("lower(json_extract(l.doc, '$.action')) = ?")
+    bindings.push(filters.action.toLowerCase())
+  }
+  if (filters.keyword) {
+    conditions.push(
+      "(EXISTS (SELECT 1 FROM json_each(l.doc, '$.paths') AS p WHERE instr(lower(CAST(p.value AS TEXT)), ?) > 0) OR instr(lower(COALESCE(json_extract(l.doc, '$.error'), '')), ?) > 0)",
+    )
+    const kw = filters.keyword.toLowerCase()
+    bindings.push(kw, kw)
+  }
+  if (filters.success !== undefined && filters.success !== null) {
+    conditions.push("json_extract(l.doc, '$.success') = ?")
+    bindings.push(filters.success ? 1 : 0)
+  }
+  if (filters.start_time) {
+    conditions.push("l.ts >= ?")
+    bindings.push(filters.start_time)
+  }
+  if (filters.end_time) {
+    conditions.push("l.ts <= ?")
+    bindings.push(filters.end_time)
+  }
+  return {
+    clause: conditions.length ? `WHERE ${conditions.join(" AND ")}` : "",
+    bindings,
+  }
+}
+
+async function queryD1OpLogs(
+  d1: any,
+  filters: OpLogQueryFilters,
+): Promise<{ content: OpLogEntry[]; total: number }> {
+  await ensureOplogTable(d1)
+  const { page, perPage } = normalizePaging(filters)
+  const { clause, bindings } = buildD1Where(filters)
+  const countRow = await d1
+    .prepare(`SELECT COUNT(*) AS total FROM ${OPLOG_TABLE} l ${clause}`)
+    .bind(...bindings)
+    .first()
+  const rows = await d1
+    .prepare(
+      `SELECT l.doc FROM ${OPLOG_TABLE} l ${clause} ORDER BY l.ts DESC LIMIT ? OFFSET ?`,
+    )
+    .bind(...bindings, perPage, (page - 1) * perPage)
+    .all()
+  return {
+    content: parseDocs(rows?.results || []),
+    total: Number(countRow?.total ?? 0),
+  }
+}
+
+async function statsD1OpLogs(d1: any): Promise<{
+  total: number
+  today: number
+  failed: number
+  unique_users: number
+}> {
+  await ensureOplogTable(d1)
+  const row = await d1
+    .prepare(
+      `SELECT
+         COUNT(*) AS total,
+         COUNT(CASE WHEN ts >= ? THEN 1 END) AS today,
+         COUNT(CASE WHEN json_extract(doc, '$.success') = 0 THEN 1 END) AS failed,
+         COUNT(DISTINCT json_extract(doc, '$.username')) AS unique_users
+       FROM ${OPLOG_TABLE}`,
+    )
+    .bind(todayStartIso())
+    .first()
+  return {
+    total: Number(row?.total ?? 0),
+    today: Number(row?.today ?? 0),
+    failed: Number(row?.failed ?? 0),
+    unique_users: Number(row?.unique_users ?? 0),
+  }
+}
+
 /**
- * 查询操作日志（内存缓存，最新在前），支持筛选 + 分页
+ * 查询操作日志（最新在前），支持筛选 + 分页。
+ * 有 D1 时直接在表上分页查询；只有无 D1 时才走进程内缓存。
  */
 export async function queryOpLogs(
   filters: OpLogQueryFilters = {},
   env?: any,
 ): Promise<{ content: OpLogEntry[]; total: number }> {
+  const d1 = d1Of(env)
+  if (d1) {
+    try {
+      return await queryD1OpLogs(d1, filters)
+    } catch (err) {
+      console.warn("[OpLog] D1 query failed:", err)
+    }
+  }
+
   await ensureOpLogsLoaded(env)
   let results = [...memoryLogs]
 
@@ -235,21 +437,18 @@ export async function queryOpLogs(
   )
 
   const total = results.length
-  const page = Math.max(1, parseInt(String(filters.page)) || 1)
-  const perPage = Math.min(
-    200,
-    Math.max(1, parseInt(String(filters.per_page)) || 30),
-  )
+  const { page, perPage } = normalizePaging(filters)
   const start = (page - 1) * perPage
   return { content: results.slice(start, start + perPage), total }
 }
 
-/** 清空全部日志（含 KV 持久化） */
+/** 清空全部日志（同时清掉持久化） */
 export async function clearOpLogs(env?: any): Promise<boolean> {
   await ensureOpLogsLoaded(env)
   memoryLogs = []
   dirty = false
-  return saveToKv(env)
+  dirtyIds.clear()
+  return clearStore(env)
 }
 
 /** 统计信息（仪表盘用） */
@@ -259,10 +458,17 @@ export async function getOpLogStats(env?: any): Promise<{
   failed: number
   unique_users: number
 }> {
+  const d1 = d1Of(env)
+  if (d1) {
+    try {
+      return await statsD1OpLogs(d1)
+    } catch (err) {
+      console.warn("[OpLog] D1 stats failed:", err)
+    }
+  }
+
   await ensureOpLogsLoaded(env)
-  const todayStart = new Date()
-  todayStart.setHours(0, 0, 0, 0)
-  const todayStr = todayStart.toISOString()
+  const todayStr = todayStartIso()
   return {
     total: memoryLogs.length,
     today: memoryLogs.filter((l) => l.timestamp >= todayStr).length,
@@ -277,6 +483,6 @@ export async function flushOpLogs(env?: any): Promise<void> {
   if (dirty) {
     dirty = false
     lastFlushAt = Date.now()
-    await saveToKv(env)
+    await persistToStore(env)
   }
 }

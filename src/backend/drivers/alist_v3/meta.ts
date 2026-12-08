@@ -19,6 +19,7 @@ export interface DriverConfigField {
 
 export const alistV3DriverConfig = {
   name: "AListV3",
+  label: "AListV3",
   default_mount_path: "/alist",
   common: [
     {

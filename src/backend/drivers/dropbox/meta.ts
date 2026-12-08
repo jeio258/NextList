@@ -13,6 +13,7 @@
 
 export const dropboxDriverConfig = {
   name: "Dropbox",
+  label: "Dropbox",
   default_mount_path: "/dropbox",
   common: [
     {

@@ -3,6 +3,7 @@
 
 export const wopanDriverConfig = {
   name: "WoPan",
+  label: "沃盘",
   default_mount_path: "/wopan",
   common: [
     {

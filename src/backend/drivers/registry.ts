@@ -30,6 +30,7 @@ import { wpsDriverConfig } from "./wps/meta"
 import { guangyapanDriverConfig } from "./guangyapan/meta"
 import { doubaoDriverConfig } from "./doubao/meta"
 import { s3DriverConfig, dogeDriverConfig } from "./s3/meta"
+import { r2BindingDriverConfig } from "./r2_binding/meta"
 
 // Drivers ported in the previous batch (commit 28e3246) — meta.ts added now
 import { pikpakDriverConfig } from "./pikpak/meta"
@@ -77,6 +78,7 @@ export const portedDriverConfigs: Record<string, any> = {
   GuangYaPan: guangyapanDriverConfig,
   Doubao: doubaoDriverConfig,
   S3: s3DriverConfig,
+  R2Binding: r2BindingDriverConfig,
   Doge: dogeDriverConfig,
 
   // Previous batch (28e3246)
@@ -91,3 +93,16 @@ export const portedDriverConfigs: Record<string, any> = {
   "139Cloud": cloud139DriverConfig,
   MediaFire: mediafireDriverConfig,
 }
+
+/**
+ * Driver display labels aggregated from each meta.ts `label` field.
+ * The `drivers.<name>` entries in the lang drivers.json files are only a
+ * fallback for drivers without a registry entry/label; this map is the single
+ * source of truth for the admin UI dropdown.
+ */
+export const driverLabels: Record<string, string> = Object.fromEntries(
+  Object.entries(portedDriverConfigs).map(([name, config]: [string, any]) => {
+    const label = typeof config?.label === "string" ? config.label.trim() : ""
+    return [name, label || name]
+  }),
+)

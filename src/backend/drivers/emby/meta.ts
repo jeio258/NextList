@@ -3,6 +3,7 @@
 
 export const embyDriverConfig = {
   name: "Emby",
+  label: "Emby",
   default_mount_path: "/emby",
   common: [
     {

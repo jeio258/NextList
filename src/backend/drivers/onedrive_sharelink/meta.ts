@@ -11,6 +11,7 @@
 
 export const onedriveSharelinkDriverConfig = {
   name: "OnedriveSharelink",
+  label: "OneDrive 分享链接",
   default_mount_path: "/onedrive_sharelink",
   common: [
     {

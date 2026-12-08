@@ -93,6 +93,27 @@ rawRouter.get("/*", async (c) => {
             )
           }
 
+          // 绑定式存储（R2 binding）没有可签名 URL：由驱动直接返回响应体，
+          // 这里优先于 raw_content / raw_url 分支处理（含 Range）。
+          const streamFn = (driver as any).getStream
+          if (
+            typeof streamFn === "function" &&
+            fileItem &&
+            fileItem.raw_content == null &&
+            !fileItem.raw_url
+          ) {
+            const streamed = await streamFn.call(
+              driver,
+              reqPath,
+              resolved.physical,
+              c.req.header("range"),
+            )
+            if (streamed) {
+              streamed.headers.set("Access-Control-Allow-Origin", "*")
+              return streamed
+            }
+          }
+
           if (fileItem && fileItem.raw_content != null) {
             // Inline virtual content (e.g. NetEaseMusic .lrc lyrics): serve
             // the text directly without an upstream fetch.

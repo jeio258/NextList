@@ -1,10 +1,21 @@
 // Global default configuration payload for Cloudflare Workers
+import {
+  createBlobBackend,
+  createD1Backend,
+  createKvBackend,
+  cloneDb,
+  detectD1Binding,
+  keyOf,
+} from "./store"
+import type { DbSnapshot, StoreBackend } from "./store"
+import { KV_LEGACY_REV } from "./store"
+
 export const defaultDb = {
   settings: [
     // Group 1: SITE (https://doc.oplist.org/configuration/site)
     {
       key: "version",
-      value: "alpha0.1.2",
+      value: "alpha0.2.1",
       type: "string",
       help: "Application Version",
       group: 1,
@@ -322,22 +333,6 @@ export const defaultDb = {
       value: "true",
       type: "bool",
       help: "Package Download Enabled",
-      group: 4,
-      flag: 0,
-    },
-    {
-      key: "customize_head",
-      value: "",
-      type: "text",
-      help: "Custom Head HTML/CSS",
-      group: 4,
-      flag: 0,
-    },
-    {
-      key: "customize_body",
-      value: "",
-      type: "text",
-      help: "Custom Body Script",
       group: 4,
       flag: 0,
     },
@@ -669,6 +664,171 @@ export const defaultDb = {
 let memoryDb: any = null
 let globalEnvCtx: any = null
 
+// 持久化后端（D1 优先，回退 KV 行级键 / 内存）与请求级快照缓存。
+// 缓存键是 revision：KV 模式一次廉价读、D1 模式一次 SELECT，命中则不重新装配。
+let activeBackend: StoreBackend | null = null
+let activeBackendKey: any = null
+let activeBackendLayout: string | null = null
+let cachedRev: string | null = null
+let cachedSnapshot: DbSnapshot | null = null
+let lastSave: { ok: boolean; error?: string; at: string } | null = null
+// 最近一次读库失败原因：读失败时绝不能把内存默认值当成真实数据回写，
+// 否则一次网络抖动就会用出厂默认覆盖线上配置。
+let lastReadError: string | null = null
+
+// settings 内存索引：只在装配 / 落盘时重建。HTML 注入等只读场景直接用它，
+// 不必为了几个 key 再走一次 getDb 装配。
+let cachedSettings: Record<string, any> = {}
+
+const rebuildSettingsIndex = () => {
+  const map: Record<string, any> = {}
+  const list = Array.isArray(memoryDb?.settings) ? memoryDb.settings : []
+  for (const s of list) {
+    if (s && s.key !== undefined) map[String(s.key)] = s.value
+  }
+  cachedSettings = map
+}
+
+// ---- 请求级 revision 记忆 ---------------------------------------------------
+// 同一请求内多次 getDb 只探测一次 revision（KV 一次廉价读 / D1 一次 SELECT）。
+// 作用域用 AsyncLocalStorage 绑到请求的异步上下文，模块级跨请求缓存
+// （memoryDb / cachedRev）保持不变；无作用域的调用点（后台脚本、定时任务）
+// 自动退化为「每次 getDb 探测一次」，与优化前一致。
+type DbRequestScope = {
+  backend: StoreBackend | null
+  revision: Promise<string | null> | null
+}
+
+let asyncLocalStorage: any = null
+let asyncLocalStorageLoading: Promise<any> | null = null
+
+function loadAsyncLocalStorage(): Promise<any> {
+  if (asyncLocalStorageLoading) return asyncLocalStorageLoading
+  asyncLocalStorageLoading = import("node:async_hooks")
+    .then((mod: any) => {
+      if (typeof mod?.AsyncLocalStorage === "function") {
+        asyncLocalStorage = new mod.AsyncLocalStorage()
+      }
+      return asyncLocalStorage
+    })
+    .catch(() => null)
+  return asyncLocalStorageLoading
+}
+
+/** 在请求作用域内执行 fn：同一请求内的 getDb 只探测一次 revision。 */
+export async function runInDbRequestScope<T>(fn: () => Promise<T>): Promise<T> {
+  const als = await loadAsyncLocalStorage()
+  if (!als) return fn()
+  const scope: DbRequestScope = { backend: null, revision: null }
+  return als.run(scope, fn)
+}
+
+function readRevisionOnce(backend: StoreBackend): Promise<string | null> {
+  const als = asyncLocalStorage
+  const scope: DbRequestScope | null = als ? (als.getStore() ?? null) : null
+  if (!scope) return backend.readRevision()
+  if (scope.backend !== backend) {
+    scope.backend = backend
+    scope.revision = null
+  }
+  if (!scope.revision) {
+    const pending = backend.readRevision()
+    scope.revision = pending
+    // 探测失败不缓存，允许同一请求里的后续调用重试
+    pending.catch(() => {
+      if (scope.revision === pending) scope.revision = null
+    })
+  }
+  return scope.revision
+}
+
+const normalizeDb = (db: any) => {
+  ensureDefaultSettings(db)
+  ensureDefaultStorages(db)
+  ensureDefaultShares(db)
+  ensureDefaultPlugins(db)
+  return db
+}
+
+const adoptDb = (db: DbSnapshot, rev: string) => {
+  memoryDb = normalizeDb(db)
+  cachedSnapshot = cloneDb(memoryDb)
+  cachedRev = rev
+  rebuildSettingsIndex()
+  return memoryDb
+}
+
+async function resolveBackend(envCtx?: any): Promise<StoreBackend | null> {
+  const env =
+    envCtx ||
+    globalEnvCtx ||
+    (typeof process !== "undefined" ? process.env : {})
+  const forced = String((env && env.DB_BACKEND) || "").toLowerCase()
+  // 默认低模式：KV 单键整对象 + 进程内缓存，只为省配额；
+  // DB_LAYOUT=row 才用行级键（单实体写，但读写次数高一个量级）。
+  const layout = String((env && env.DB_LAYOUT) || "").toLowerCase() || "blob"
+
+  const d1 = forced === "kv" ? null : detectD1Binding(env)
+  if (d1) {
+    if (activeBackendKey !== d1 || activeBackendLayout !== "d1") {
+      activeBackend = createD1Backend(d1)
+      activeBackendKey = d1
+      activeBackendLayout = "d1"
+      cachedRev = null
+      cachedSnapshot = null
+    }
+    return activeBackend
+  }
+
+  const kvInfo = await getKvBinding(envCtx)
+  if (kvInfo.mode !== "none" && kvInfo.binding) {
+    const key = keyOf(kvInfo) || kvInfo.binding
+    const wantRow = layout === "row"
+    if (activeBackendKey !== key || activeBackendLayout !== layout) {
+      const ttlMs = Number((env && env.DB_CACHE_TTL_MS) || 0) || undefined
+      activeBackend = wantRow
+        ? createKvBackend(kvInfo as any)
+        : createBlobBackend(kvInfo as any, ttlMs)
+      activeBackendKey = key
+      activeBackendLayout = layout
+      cachedRev = null
+      cachedSnapshot = null
+    }
+    return activeBackend
+  }
+
+  activeBackend = null
+  activeBackendKey = null
+  activeBackendLayout = null
+  return null
+}
+
+/** 仅用于测试/切换绑定后重置进程内缓存 */
+export function resetDbState() {
+  activeBackend = null
+  activeBackendKey = null
+  activeBackendLayout = null
+  cachedRev = null
+  cachedSnapshot = null
+  memoryDb = null
+  cachedSettings = {}
+}
+
+export function getLastSaveResult() {
+  return lastSave
+}
+
+export function getStorageDiagnostics() {
+  return {
+    backend: activeBackend?.kind || "memory",
+    platform: activeBackend?.platform || "Memory",
+    layout: activeBackendLayout,
+    revision: cachedRev,
+    last_read_error: lastReadError,
+    last_save: lastSave,
+  }
+}
+
 // ---- EdgeOne Blob SDK (HTTP API, avoids Redis RESP protocol crashes) ----
 let _blobStore: any = null
 let _blobChecked = false
@@ -726,6 +886,11 @@ function installRespSafetyNet() {
  */
 export function setEnvCtx(env: any) {
   if (env) globalEnvCtx = env
+}
+
+/** 当前请求注入的绑定上下文（供未显式传 env 的模块使用）。 */
+export function getEnvCtx(): any {
+  return globalEnvCtx
 }
 
 /**
@@ -834,102 +999,6 @@ export async function getKvBinding(envCtx?: any): Promise<{
   return { binding: null, platform: "Memory", mode: "none" }
 }
 
-async function readFromKv(
-  kvInfo: Awaited<ReturnType<typeof getKvBinding>>,
-  key = "nextlist_config",
-): Promise<any | null> {
-  const { binding, mode } = kvInfo
-  if (mode === "none" || !binding) return null
-
-  try {
-    if (mode === "blob") {
-      // @edgeone/pages-blob SDK: get(key, { type: "json" }) returns parsed object
-      const val = await binding.get(key, { type: "json" })
-      if (val) return val
-      // Fallback: get as text and parse
-      const text = await binding.get(key)
-      if (text) {
-        return typeof text === "string" ? JSON.parse(text) : text
-      }
-    } else if (mode === "binding") {
-      let val: any = null
-      try {
-        // Cloudflare KV 支持 (key, "text")，EdgeOne KV 支持 (key)
-        val = await binding.get(key, "text")
-      } catch {
-        val = await binding.get(key)
-      }
-      if (val === undefined || val === null) {
-        val = await binding.get(key)
-      }
-      if (val) {
-        return typeof val === "string" ? JSON.parse(val) : val
-      }
-    } else if (binding.type === "cf_rest") {
-      const url = `https://api.cloudflare.com/client/v4/accounts/${binding.accountId}/storage/kv/namespaces/${binding.namespaceId}/values/${key}`
-      const res = await fetch(url, {
-        headers: { Authorization: `Bearer ${binding.token}` },
-      })
-      if (res.ok) {
-        const text = await res.text()
-        return JSON.parse(text)
-      }
-    }
-  } catch (err) {
-    console.error("[KV/Blob Store] Error reading key:", key, err)
-  }
-  return null
-}
-
-async function saveToKv(
-  kvInfo: Awaited<ReturnType<typeof getKvBinding>>,
-  key: string,
-  data: any,
-): Promise<boolean> {
-  const { binding, mode } = kvInfo
-  if (mode === "none" || !binding) return false
-
-  const valStr = JSON.stringify(data)
-
-  try {
-    if (mode === "blob") {
-      // @edgeone/pages-blob SDK: setJSON(key, value) for structured data
-      if (typeof binding.setJSON === "function") {
-        await binding.setJSON(key, data)
-        return true
-      }
-      // Fallback: set(key, stringified)
-      if (typeof binding.set === "function") {
-        await binding.set(key, valStr)
-        return true
-      }
-    } else if (mode === "binding") {
-      if (typeof binding.put === "function") {
-        await binding.put(key, valStr)
-        return true
-      }
-      if (typeof binding.set === "function") {
-        await binding.set(key, valStr)
-        return true
-      }
-    } else if (binding.type === "cf_rest") {
-      const url = `https://api.cloudflare.com/client/v4/accounts/${binding.accountId}/storage/kv/namespaces/${binding.namespaceId}/values/${key}`
-      const res = await fetch(url, {
-        method: "PUT",
-        headers: {
-          Authorization: `Bearer ${binding.token}`,
-          "Content-Type": "text/plain",
-        },
-        body: valStr,
-      })
-      return res.ok
-    }
-  } catch (err) {
-    console.error("[KV/Blob Store] Error writing key:", key, err)
-  }
-  return false
-}
-
 // 已知的旧默认值 → 当前默认值迁移表。
 // 修复「开发环境(无 KV，用新默认值)与生产环境(KV 里保存了旧默认值)不一致」：
 // 早期默认 logo/favicon 为空或 res.oplist.org 旧地址、site_title=OpenList、
@@ -956,14 +1025,23 @@ const LEGACY_SETTING_MIGRATIONS: Record<string, { from: any[]; to: string }> = {
 
 const ensureDefaultSettings = (db: any) => {
   if (!db) return
-  if (!db.settings) {
+  if (!Array.isArray(db.settings)) {
     db.settings = []
+  }
+  // 一次 Map 索引（O(n)）替代每条默认项都 find 一遍（O(n·m)）
+  const byKey = new Map<any, any>()
+  for (const s of db.settings) {
+    if (!s || s.key === undefined) continue
+    // 与 find 语义一致：重复 key 保留第一条
+    if (!byKey.has(s.key)) byKey.set(s.key, s)
   }
   let modified = false
   for (const defSetting of defaultDb.settings) {
-    const existing = db.settings.find((s: any) => s.key === defSetting.key)
+    const existing = byKey.get(defSetting.key)
     if (!existing) {
-      db.settings.push(JSON.parse(JSON.stringify(defSetting)))
+      const added = JSON.parse(JSON.stringify(defSetting))
+      db.settings.push(added)
+      byKey.set(defSetting.key, added)
       modified = true
       continue
     }
@@ -1005,29 +1083,41 @@ export const getDb = async (envCtx?: any) => {
     globalEnvCtx = envCtx
   }
 
-  // Priority 1: EdgeOne Blob / Cloudflare KV / EdgeOne KV
-  const kvInfo = await getKvBinding(envCtx)
-  if (kvInfo.mode !== "none") {
+  const backend = await resolveBackend(envCtx)
+  if (backend) {
     try {
-      const kvConfig = await readFromKv(kvInfo, "nextlist_config")
-      if (kvConfig) {
-        memoryDb = kvConfig
-        ensureDefaultSettings(memoryDb)
-        ensureDefaultStorages(memoryDb)
-        ensureDefaultShares(memoryDb)
-        ensureDefaultPlugins(memoryDb)
+      const rev = await readRevisionOnce(backend)
+      if (memoryDb && rev !== null && rev === cachedRev) {
+        lastReadError = null
+        // 命中快照：默认项补齐（normalizeDb）只在首次装配 / rev 变化时跑
         return memoryDb
       }
-    } catch (err) {
-      console.error("[DB] Error reading config from KV:", err)
+      const snapshot = await backend.read()
+      if (snapshot) {
+        if (snapshot.rev === KV_LEGACY_REV) {
+          // 旧布局是单键整对象：读一次即转换为行级键，避免继续整库覆盖写
+          const newRev = await backend.write(null, snapshot.db)
+          return adoptDb(snapshot.db, newRev)
+        }
+        lastReadError = null
+        return adoptDb(snapshot.db, snapshot.rev)
+      }
+      // 低模式空库：记住 rev，避免每次 getDb 都走一次 read()。
+      // 行级/表级布局不能这样做：内存里的默认值还没有落盘。
+      if (rev && (backend as any).layoutTag === "blob" && memoryDb) {
+        cachedRev = rev
+      }
+      if (backend.kind === "d1") {
+        const imported = await importFromKv(backend, envCtx)
+        if (imported) return imported
+      }
+    } catch (err: any) {
+      lastReadError = err?.message || String(err)
+      console.error("[DB] store read failed:", lastReadError)
     }
   }
 
   if (memoryDb) {
-    ensureDefaultSettings(memoryDb)
-    ensureDefaultStorages(memoryDb)
-    ensureDefaultShares(memoryDb)
-    ensureDefaultPlugins(memoryDb)
     return memoryDb
   }
 
@@ -1038,11 +1128,8 @@ export const getDb = async (envCtx?: any) => {
     process.env.DATABASE_JSON
   ) {
     try {
-      memoryDb = JSON.parse(process.env.DATABASE_JSON)
-      ensureDefaultSettings(memoryDb)
-      ensureDefaultStorages(memoryDb)
-      ensureDefaultShares(memoryDb)
-      ensureDefaultPlugins(memoryDb)
+      memoryDb = normalizeDb(JSON.parse(process.env.DATABASE_JSON))
+      rebuildSettingsIndex()
       return memoryDb
     } catch (err) {
       console.error("Failed to parse DATABASE_JSON env variable:", err)
@@ -1050,70 +1137,145 @@ export const getDb = async (envCtx?: any) => {
   }
 
   // Priority 3: In-Memory DB
-  memoryDb = JSON.parse(JSON.stringify(defaultDb))
-  ensureDefaultStorages(memoryDb)
-  ensureDefaultShares(memoryDb)
-  ensureDefaultPlugins(memoryDb)
+  memoryDb = normalizeDb(JSON.parse(JSON.stringify(defaultDb)))
+  rebuildSettingsIndex()
   return memoryDb
 }
 
-export const saveDb = async (data: any, envCtx?: any) => {
+/**
+ * settings 只读视图（revision + 进程内索引），供 HTML 注入等场景使用：
+ * rev 未变时直接命中内存索引，不触发 getDb 装配；rev 变化才同步一次。
+ */
+export async function getSettingsView(
+  envCtx?: any,
+): Promise<{ rev: string | null; settings: Record<string, any> }> {
+  if (envCtx) {
+    globalEnvCtx = envCtx
+  }
+  const backend = await resolveBackend(envCtx)
+  if (backend) {
+    try {
+      const rev = await readRevisionOnce(backend)
+      if (memoryDb && rev !== null && rev === cachedRev) {
+        return { rev, settings: cachedSettings }
+      }
+    } catch (err: any) {
+      lastReadError = err?.message || String(err)
+      console.error("[DB] settings view revision probe failed:", lastReadError)
+      if (memoryDb) return { rev: cachedRev, settings: cachedSettings }
+    }
+  }
+  // 首次装配或 rev 变化：走一次完整同步（同一请求内 rev 已记住，不会重复探测）
+  await getDb(envCtx)
+  return { rev: cachedRev, settings: cachedSettings }
+}
+
+/** D1 空库时从 KV（新行级布局或旧整对象）一次性导入 */
+async function importFromKv(backend: StoreBackend, envCtx?: any) {
+  try {
+    const kvInfo = await getKvBinding(envCtx)
+    if (kvInfo.mode === "none" || !kvInfo.binding) return null
+    const snapshot = await createKvBackend(kvInfo as any).read()
+    if (!snapshot) return null
+    const rev = await backend.write(null, snapshot.db)
+    console.log(
+      `[DB] Imported existing KV data into D1 (${snapshot.db.storages?.length || 0} storages)`,
+    )
+    return adoptDb(snapshot.db, rev)
+  } catch (err) {
+    console.error("[DB] KV → D1 import failed:", err)
+    return null
+  }
+}
+
+export type SaveResult = { ok: boolean; rev?: string; error?: string }
+
+export const saveDb = async (data: any, envCtx?: any): Promise<SaveResult> => {
   if (envCtx) {
     globalEnvCtx = envCtx
   }
   memoryDb = data
 
-  // Save to Blob / KV
-  const kvInfo = await getKvBinding(envCtx)
-  if (kvInfo.mode !== "none") {
-    const success = await saveToKv(kvInfo, "nextlist_config", data).catch(
-      (err) => {
-        console.error("[DB] Failed to save to KV:", err)
-        return false
-      },
-    )
-    if (success) {
-      console.log(
-        `[DB] Successfully persisted ${data.storages?.length || 0} storages to KV (${kvInfo.platform})`,
-      )
+  const backend = await resolveBackend(envCtx)
+  if (!backend) {
+    lastSave = {
+      ok: false,
+      error: "no-storage-binding",
+      at: new Date().toISOString(),
     }
-  } else {
     console.warn(
-      "[DB] WARNING: No KV binding found! Storage configuration changes will exist only in memory!",
+      "[DB] WARNING: No storage binding found! Configuration changes exist only in memory!",
     )
+    return { ok: false, error: "no-storage-binding" }
+  }
+
+  if (lastReadError && cachedSnapshot === null) {
+    const error = `storage read failed: ${lastReadError}`
+    lastSave = { ok: false, error, at: new Date().toISOString() }
+    console.error(`[DB] refuse to persist with unknown state (${error})`)
+    return { ok: false, error }
+  }
+
+  try {
+    const rev = await backend.write(cachedSnapshot, data)
+    cachedSnapshot = cloneDb(data)
+    cachedRev = rev
+    rebuildSettingsIndex()
+    lastSave = { ok: true, at: new Date().toISOString() }
+    return { ok: true, rev }
+  } catch (err: any) {
+    const error = err?.message || String(err)
+    lastSave = { ok: false, error, at: new Date().toISOString() }
+    console.error(`[DB] Failed to persist (${backend.platform}):`, error)
+    return { ok: false, error }
   }
 }
 
 export async function getKvStatus(envCtx?: any) {
-  const kvInfo = await getKvBinding(envCtx)
-  const isConfigured = kvInfo.mode !== "none"
-  let connected = false
-  let error: string | null = null
-
-  if (isConfigured) {
-    try {
-      const testVal = await readFromKv(kvInfo, "nextlist_config")
-      connected = true
-      return {
-        configured: true,
-        connected: true,
-        platform: kvInfo.platform,
-        mode: kvInfo.mode,
-        hasData: !!testVal,
-        error: null,
-      }
-    } catch (err: any) {
-      error = err.message || String(err)
+  const backend = await resolveBackend(envCtx)
+  if (!backend) {
+    return {
+      configured: false,
+      connected: false,
+      platform: "Memory",
+      mode: "none",
+      backend: "memory",
+      layout: "memory",
+      hasData: false,
+      counts: {},
+      lastSave,
+      error: null,
     }
   }
 
-  return {
-    configured: isConfigured,
-    connected,
-    platform: kvInfo.platform,
-    mode: kvInfo.mode,
-    hasData: false,
-    error,
+  try {
+    const info = await backend.status()
+    return {
+      configured: true,
+      connected: info.connected !== false,
+      platform: backend.platform,
+      mode: "binding",
+      backend: backend.kind,
+      layout: info.layout,
+      hasData: Boolean(info.hasData),
+      counts: info.counts || {},
+      ops: info.ops || null,
+      lastSave,
+      error: null,
+    }
+  } catch (err: any) {
+    return {
+      configured: true,
+      connected: false,
+      platform: backend.platform,
+      mode: "binding",
+      backend: backend.kind,
+      layout: null,
+      hasData: false,
+      counts: {},
+      lastSave,
+      error: err?.message || String(err),
+    }
   }
 }
 
@@ -1218,24 +1380,4 @@ export async function getSettings() {
     })
   }
   return settingsObj
-}
-
-export async function getUsers() {
-  const db = await getDb()
-  return db.users || []
-}
-
-export async function getStorages() {
-  const db = await getDb()
-  return db.storages || []
-}
-
-export async function getMetas() {
-  const db = await getDb()
-  return db.metas || []
-}
-
-export async function getPlugins() {
-  const db = await getDb()
-  return db.plugins || []
 }

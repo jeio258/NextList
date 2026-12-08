@@ -3,6 +3,7 @@
 
 export const pikpakDriverConfig = {
   name: "PikPak",
+  label: "PikPak",
   default_mount_path: "/pikpak",
   common: [
     {

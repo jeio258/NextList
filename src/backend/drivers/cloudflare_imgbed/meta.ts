@@ -7,6 +7,7 @@
 
 export const cloudflareImgBedDriverConfig = {
   name: "CloudflareImgBed", // Go Config().Name: "cloudflare_imgbed"
+  label: "Cloudflare 图床",
   default_mount_path: "/cloudflare_imgbed",
   common: [
     {

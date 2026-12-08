@@ -6,6 +6,7 @@
 
 export const githubReleasesDriverConfig = {
   name: "GitHubReleases",
+  label: "GitHubReleases",
   default_mount_path: "/github_releases",
   common: [
     {

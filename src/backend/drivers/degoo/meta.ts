@@ -3,6 +3,7 @@
 
 export const degooDriverConfig = {
   name: "Degoo",
+  label: "Degoo",
   default_mount_path: "/degoo",
   common: [
     {

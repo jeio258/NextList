@@ -27,21 +27,16 @@ import {
 } from "../pkg/password"
 import {
   decryptPayload,
-  settingsFromOpenList,
-  usersFromOpenList,
-  metasFromOpenList,
-  normMountPath,
-  normPath,
-  EXCLUDED_SETTING_KEYS,
+  importBackupData,
   type BackupPayload,
 } from "../compat/openlist"
-import { convertImportStorage } from "./compat"
+import {
+  makeLogEntry,
+  type LogCode,
+  type LogEntry,
+  type LogParams,
+} from "./compat"
 import { checkAllStorages } from "../internal/op/health"
-
-interface LogEntry {
-  type: "success" | "error" | "info"
-  msg: string
-}
 
 /** 进程内互斥标记：防止同一实例上的并发 complete 请求双写 */
 let installInFlight = false
@@ -53,7 +48,7 @@ export async function isAdminPasswordDefault(user: any): Promise<boolean> {
   try {
     if (user.salt) {
       // getOrInitUsers 会把全新 admin 初始化为带盐哈希的 "admin"
-      if (await verifyUserPassword("admin", user)) return true
+      if (await verifyUserPassword("admin", user, "plain")) return true
     } else if (stored === (await staticHash("admin"))) {
       return true
     }
@@ -69,7 +64,9 @@ export async function isAdminPasswordDefault(user: any): Promise<boolean> {
  */
 export async function isInstallRequired(env: any): Promise<boolean> {
   const db: any = await getDb(env)
-  if (db?.install_completed === true) return false
+  // D1/JSON 里可能是 boolean 也可能是 1，两者都算已安装
+  if (db?.install_completed === true || db?.install_completed === 1)
+    return false
   const admin = (db.users || []).find((u: any) => u.username === "admin")
   if (!admin) return true
   return await isAdminPasswordDefault(admin)
@@ -164,8 +161,11 @@ installRouter.post("/complete", async (c) => {
   installInFlight = true
   try {
     const log: LogEntry[] = []
-    const push = (type: LogEntry["type"], msg: string) =>
-      log.push({ type, msg })
+    const push = (
+      type: LogEntry["type"],
+      code: LogCode,
+      params: LogParams = {},
+    ) => log.push(makeLogEntry(type, code, params))
     const counts = { settings: 0, users: 0, storages: 0, metas: 0, shares: 0 }
 
     // 深拷贝后修改：导入中途失败不会污染内存中的当前数据库
@@ -211,147 +211,22 @@ installRouter.post("/complete", async (c) => {
           ["admin", "guest"].includes(String(u?.username || "").toLowerCase()),
         )
 
-        // ---- 1. settings ----
-        const incomingSettings: any[] = Array.isArray(data.settings)
-          ? data.settings
-          : []
-        const settings = isNextlistFormat
-          ? incomingSettings.filter(
-              (s) => s && s.key && !EXCLUDED_SETTING_KEYS.includes(s.key),
-            )
-          : settingsFromOpenList(incomingSettings, defaultDb.settings)
-        if (!db.settings) db.settings = []
-        for (const item of settings) {
-          const idx = db.settings.findIndex((s: any) => s.key === item.key)
-          if (idx !== -1) {
-            db.settings[idx].value = item.value
-          } else {
-            db.settings.push(item)
-          }
-          counts.settings++
-        }
-        push(
-          counts.settings ? "success" : "info",
-          counts.settings
-            ? `${counts.settings} setting(s) applied`
-            : "no settings in backup",
+        await importBackupData(
+          db,
+          data,
+          {
+            format: isNextlistFormat ? "nextlist" : "openlist",
+            defaultSettings: defaultDb.settings,
+            override: false,
+            strict: true,
+            aggregateSettings: true,
+            emptyUsersCode: "no_users",
+            emptyUsersByIncoming: true,
+            rawInvalidStoragePath: true,
+          },
+          counts,
+          push,
         )
-
-        // ---- 2. users（仅普通用户；口令不可迁移，需安装后重置）----
-        for (const u of usersFromOpenList(incomingUsers)) {
-          if (db.users.some((x: any) => x.username === u.username)) {
-            push("info", `user [${u.username}] exists, skipped`)
-            continue
-          }
-          const maxId = db.users.reduce(
-            (m: number, x: any) => Math.max(m, x.id || 0),
-            0,
-          )
-          const pu: any = {
-            id: maxId + 1,
-            username: u.username,
-            password: "",
-            salt: "",
-            role: 0,
-            permission: u.permission ?? 0,
-            base_path: u.base_path || "/",
-            disabled: !!u.disabled,
-            sso_id: u.sso_id || "",
-            allow_ldap: !!u.allow_ldap,
-            pwd_update_at: new Date().toISOString(),
-          }
-          await setUserPassword(pu, u.password || "123456")
-          db.users.push(pu)
-          counts.users++
-          push(
-            "success",
-            `user [${u.username}] created (password reset required)`,
-          )
-        }
-        if (!incomingUsers.length) push("info", "no users in backup")
-
-        // ---- 3. storages ----
-        const storages: any[] = Array.isArray(data.storages)
-          ? data.storages
-          : []
-        if (!db.storages) db.storages = []
-        for (const st of storages) {
-          const mountPath = normMountPath(st.mount_path || "")
-          if (!mountPath || mountPath === "/" || !st.driver) {
-            push("error", `storage [${st.mount_path}] invalid, skipped`)
-            continue
-          }
-          try {
-            const { storage: converted, supported } = convertImportStorage(st)
-            if (
-              db.storages.some(
-                (s: any) => normMountPath(s.mount_path) === mountPath,
-              )
-            ) {
-              push("info", `storage [${mountPath}] exists, skipped`)
-              continue
-            }
-            const id = db.storages.length
-              ? Math.max(...db.storages.map((s: any) => s.id || 0)) + 1
-              : 1
-            db.storages.push({
-              ...converted,
-              id,
-              mount_path: mountPath,
-              modified: new Date().toISOString(),
-            })
-            counts.storages++
-            push(
-              supported ? "success" : "info",
-              `storage [${mountPath}] (${st.driver}) imported` +
-                (supported
-                  ? ""
-                  : " as disabled — driver unsupported by NextList"),
-            )
-          } catch (e: any) {
-            push("error", `storage [${mountPath}] failed: ${e.message}`)
-          }
-        }
-        if (!storages.length) push("info", "no storages in backup")
-
-        // ---- 4. metas ----
-        const metas = metasFromOpenList(
-          Array.isArray(data.metas) ? data.metas : [],
-        )
-        if (!db.metas) db.metas = []
-        for (const m of metas) {
-          const path = normPath(m.path || "")
-          if (!path || path === "/") {
-            push("error", `meta [${m.path}] invalid, skipped`)
-            continue
-          }
-          if (db.metas.some((x: any) => normPath(x.path) === path)) {
-            push("info", `meta [${path}] exists, skipped`)
-            continue
-          }
-          const id = db.metas.length
-            ? Math.max(...db.metas.map((x: any) => x.id || 0)) + 1
-            : 1
-          db.metas.push({ ...m, id, path })
-          counts.metas++
-          push("success", `meta [${path}] created`)
-        }
-        if (!metas.length) push("info", "no metas in backup")
-
-        // ---- 5. shares（仅原生备份携带）----
-        const shares: any[] = Array.isArray(data.shares) ? data.shares : []
-        if (shares.length && isNextlistFormat) {
-          if (!db.shares) db.shares = []
-          for (const s of shares) {
-            if (!s?.id || db.shares.some((x: any) => x.id === s.id)) {
-              push("info", `share [${s?.id}] exists or invalid, skipped`)
-              continue
-            }
-            db.shares.push(s)
-            counts.shares++
-            push("success", `share [${s.id}] created`)
-          }
-        }
       } catch (e: any) {
         return c.json(
           {

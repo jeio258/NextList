@@ -3,6 +3,7 @@
 
 export const teambitionDriverConfig = {
   name: "Teambition",
+  label: "Teambition",
   default_mount_path: "/teambition",
   common: [
     {

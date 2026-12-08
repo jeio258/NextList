@@ -12,6 +12,7 @@ import {
   batchRenameItems,
   removeEmptyDirectories,
   otherOperation,
+  invalidateListingForVirtualPath,
 } from "../internal/op/storage"
 import { searchItems } from "../internal/op/search"
 import { resolveShare } from "../internal/op/share"
@@ -19,6 +20,14 @@ import { getDb } from "../internal/model/db"
 import { logOp } from "../internal/model/oplog"
 import { getUserFromContext } from "./middlewares"
 import { normPath } from "../compat/openlist"
+import {
+  MAX_CHUNK_SIZE,
+  MultipartError,
+  completeMultipartUpload,
+  getMultipartStatus,
+  initMultipartUpload,
+  putMultipartChunk,
+} from "../internal/upload/multipart"
 
 export const fsRouter = new Hono()
 
@@ -411,10 +420,10 @@ fsRouter.post("/mkdir", async (c) => {
   const startedAt = Date.now()
   try {
     await makeDirectory(reqPath)
-    void recordFileOp(c, "mkdir", [reqPath], { startedAt })
+    await recordFileOp(c, "mkdir", [reqPath], { startedAt })
     return c.json({ code: 200, message: "success", data: null })
   } catch (e: any) {
-    void recordFileOp(c, "mkdir", [reqPath], {
+    await recordFileOp(c, "mkdir", [reqPath], {
       error: e.message,
       startedAt,
     })
@@ -427,10 +436,10 @@ fsRouter.post("/rename", async (c) => {
   const startedAt = Date.now()
   try {
     await renameItem(oldPath, newName)
-    void recordFileOp(c, "rename", [oldPath, newName], { startedAt })
+    await recordFileOp(c, "rename", [oldPath, newName], { startedAt })
     return c.json({ code: 200, message: "success", data: null })
   } catch (e: any) {
-    void recordFileOp(c, "rename", [oldPath, newName], {
+    await recordFileOp(c, "rename", [oldPath, newName], {
       error: e.message,
       startedAt,
     })
@@ -447,10 +456,10 @@ fsRouter.post("/remove", async (c) => {
       : [dir || "/"]
   try {
     await removeItems(dir, names)
-    void recordFileOp(c, "remove", targets, { startedAt })
+    await recordFileOp(c, "remove", targets, { startedAt })
     return c.json({ code: 200, message: "success", data: null })
   } catch (e: any) {
-    void recordFileOp(c, "remove", targets, {
+    await recordFileOp(c, "remove", targets, {
       error: e.message,
       startedAt,
     })
@@ -463,7 +472,7 @@ fsRouter.post("/move", async (c) => {
   const startedAt = Date.now()
   try {
     await moveItems(src_dir, dst_dir, names)
-    void recordFileOp(
+    await recordFileOp(
       c,
       "move",
       names?.map((n: string) => `${src_dir?.replace(/\/+$/, "")}/${n}`) || [
@@ -476,7 +485,7 @@ fsRouter.post("/move", async (c) => {
     )
     return c.json({ code: 200, message: "success", data: null })
   } catch (e: any) {
-    void recordFileOp(c, "move", [src_dir || ""], {
+    await recordFileOp(c, "move", [src_dir || ""], {
       details: { dst_dir, names },
       error: e.message,
       startedAt,
@@ -490,7 +499,7 @@ fsRouter.post("/copy", async (c) => {
   const startedAt = Date.now()
   try {
     await copyItems(src_dir, dst_dir, names)
-    void recordFileOp(
+    await recordFileOp(
       c,
       "copy",
       names?.map((n: string) => `${src_dir?.replace(/\/+$/, "")}/${n}`) || [
@@ -503,7 +512,7 @@ fsRouter.post("/copy", async (c) => {
     )
     return c.json({ code: 200, message: "success", data: null })
   } catch (e: any) {
-    void recordFileOp(c, "copy", [src_dir || ""], {
+    await recordFileOp(c, "copy", [src_dir || ""], {
       details: { dst_dir, names },
       error: e.message,
       startedAt,
@@ -518,13 +527,13 @@ fsRouter.put("/put", async (c) => {
   try {
     const buffer = await c.req.arrayBuffer()
     await putItem(reqPath, Buffer.from(buffer))
-    void recordFileOp(c, "upload", [reqPath], {
+    await recordFileOp(c, "upload", [reqPath], {
       details: { size: buffer.byteLength },
       startedAt,
     })
     return c.json({ code: 200, message: "success", data: null })
   } catch (e: any) {
-    void recordFileOp(c, "upload", [reqPath], {
+    await recordFileOp(c, "upload", [reqPath], {
       error: e.message,
       startedAt,
     })
@@ -551,13 +560,13 @@ fsRouter.put("/form", async (c) => {
     }
     const buffer = await file.arrayBuffer()
     await putItem(reqPath, Buffer.from(buffer))
-    void recordFileOp(c, "upload", [reqPath], {
+    await recordFileOp(c, "upload", [reqPath], {
       details: { size: buffer.byteLength },
       startedAt,
     })
     return c.json({ code: 200, message: "success", data: null })
   } catch (e: any) {
-    void recordFileOp(c, "upload", [reqPath], {
+    await recordFileOp(c, "upload", [reqPath], {
       error: e.message,
       startedAt,
     })
@@ -589,7 +598,7 @@ fsRouter.post("/batch_rename", async (c) => {
       (obj: any) =>
         `${src_dir?.replace(/\/+$/, "")}/${obj?.new_name || obj?.src_name || ""}`,
     )
-    void recordFileOp(c, "batch_rename", renamedPaths, {
+    await recordFileOp(c, "batch_rename", renamedPaths, {
       details: { count: renamed },
       startedAt,
     })
@@ -606,7 +615,7 @@ fsRouter.post("/batch_rename", async (c) => {
       data: { renamed, errors: [] },
     })
   } catch (e: any) {
-    void recordFileOp(c, "batch_rename", [src_dir || ""], {
+    await recordFileOp(c, "batch_rename", [src_dir || ""], {
       error: e.message,
       startedAt,
     })
@@ -626,13 +635,13 @@ fsRouter.post("/remove_empty_directory", async (c) => {
   }
   try {
     const removed = await removeEmptyDirectories(src_dir)
-    void recordFileOp(c, "remove_empty_directory", [src_dir], {
+    await recordFileOp(c, "remove_empty_directory", [src_dir], {
       details: { removed },
       startedAt,
     })
     return c.json({ code: 200, message: "success", data: { removed } })
   } catch (e: any) {
-    void recordFileOp(c, "remove_empty_directory", [src_dir], {
+    await recordFileOp(c, "remove_empty_directory", [src_dir], {
       error: e.message,
       startedAt,
     })
@@ -733,4 +742,112 @@ fsRouter.post("/add_offline_download", async (c) => {
       "Offline download task received (Note: background processing limited in Serverless mode)",
     data: null,
   })
+})
+
+function multipartErrorBody(e: any) {
+  const status = e instanceof MultipartError ? e.status : 500
+  return { code: status, message: e?.message || String(e), data: null }
+}
+
+function decodeHeaderPath(value: string | undefined): string | undefined {
+  if (!value) return undefined
+  try {
+    return decodeURIComponent(value)
+  } catch {
+    return value
+  }
+}
+
+// POST /fs/multipart/init — 建立（或复用）分片上传会话
+fsRouter.post("/multipart/init", async (c) => {
+  try {
+    const body = await c.req.json().catch(() => ({}) as any)
+    const user = await getUserFromContext(c).catch(() => null)
+    const reqPath =
+      String(body.path || "") ||
+      decodeHeaderPath(c.req.header("File-Path")) ||
+      ""
+    const data = await initMultipartUpload({
+      user,
+      path: reqPath,
+      size: Number(body.size),
+      chunkSize:
+        body.chunk_size === undefined ? undefined : Number(body.chunk_size),
+      fileName: body.file_name,
+      overwrite: body.overwrite === undefined ? true : Boolean(body.overwrite),
+    })
+    return c.json({ code: 200, message: "success", data })
+  } catch (e: any) {
+    const resp = multipartErrorBody(e)
+    return c.json(resp, resp.code as any)
+  }
+})
+
+// PUT /fs/multipart/chunk?upload_id=&index= — 上传单个分片
+fsRouter.put("/multipart/chunk", async (c) => {
+  try {
+    const user = await getUserFromContext(c).catch(() => null)
+    const uploadId = c.req.query("upload_id") || ""
+    const declaredLength = Number(c.req.header("content-length"))
+    if (Number.isFinite(declaredLength) && declaredLength > MAX_CHUNK_SIZE)
+      return c.json(
+        {
+          code: 413,
+          message: `chunk exceeds limit (${MAX_CHUNK_SIZE} bytes)`,
+          data: null,
+        },
+        413,
+      )
+    const data = new Uint8Array(await c.req.arrayBuffer())
+    const view = await putMultipartChunk({
+      user,
+      uploadId,
+      index: Number(c.req.query("index")),
+      data,
+      pathHint: decodeHeaderPath(c.req.header("File-Path")),
+    })
+    return c.json({ code: 200, message: "success", data: view })
+  } catch (e: any) {
+    const resp = multipartErrorBody(e)
+    return c.json(resp, resp.code as any)
+  }
+})
+
+// GET /fs/multipart/status?upload_id= — 已收分片列表（断点续传）
+fsRouter.get("/multipart/status", async (c) => {
+  try {
+    const user = await getUserFromContext(c).catch(() => null)
+    const data = await getMultipartStatus({
+      user,
+      uploadId: c.req.query("upload_id") || "",
+    })
+    return c.json({ code: 200, message: "success", data })
+  } catch (e: any) {
+    const resp = multipartErrorBody(e)
+    return c.json(resp, resp.code as any)
+  }
+})
+
+// POST /fs/multipart/complete — 合并 / 完成原生 multipart 上传
+fsRouter.post("/multipart/complete", async (c) => {
+  const startedAt = Date.now()
+  try {
+    const body = await c.req.json().catch(() => ({}) as any)
+    const user = await getUserFromContext(c).catch(() => null)
+    const data = await completeMultipartUpload({
+      user,
+      uploadId: String(body.upload_id || c.req.query("upload_id") || ""),
+    })
+    // 分片上传直接在 upload 层落盘（不经过 storage 写操作），
+    // 因此由这里失效父目录的列表缓存。
+    await invalidateListingForVirtualPath(data.path)
+    await recordFileOp(c, "upload", [data.path], {
+      details: { size: data.size, multipart: data.upload_id, mode: data.mode },
+      startedAt,
+    })
+    return c.json({ code: 200, message: "success", data })
+  } catch (e: any) {
+    const resp = multipartErrorBody(e)
+    return c.json(resp, resp.code as any)
+  }
 })

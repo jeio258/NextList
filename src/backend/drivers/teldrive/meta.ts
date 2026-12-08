@@ -11,6 +11,7 @@
 
 export const teldriveDriverConfig = {
   name: "Teldrive",
+  label: "Teldrive",
   default_mount_path: "/teldrive",
   common: [
     {

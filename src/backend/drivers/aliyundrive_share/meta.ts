@@ -3,6 +3,7 @@
 
 export const aliyundriveShareDriverConfig = {
   name: "AliyundriveShare",
+  label: "阿里云盘分享",
   default_mount_path: "/aliyundrive_share",
   common: [
     {

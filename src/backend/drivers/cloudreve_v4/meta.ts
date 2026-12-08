@@ -12,6 +12,7 @@ export const cloudreveV4DriverConfig = {
   // Go Config().Name is "Cloudreve V4"; single-token name per NextList
   // driver naming convention (see cnb_releases precedent)
   name: "CloudreveV4",
+  label: "CloudreveV4",
   default_mount_path: "/cloudreve_v4",
   common: [
     {

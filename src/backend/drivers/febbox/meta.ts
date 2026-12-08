@@ -3,6 +3,7 @@
 
 export const febBoxDriverConfig = {
   name: "FebBox",
+  label: "FebBox",
   default_mount_path: "/febbox",
   common: [
     {

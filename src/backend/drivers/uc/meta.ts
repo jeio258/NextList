@@ -3,6 +3,7 @@
 
 export const ucDriverConfig = {
   name: "UC",
+  label: "UC",
   default_mount_path: "/uc",
   common: [
     {

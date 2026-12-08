@@ -3,6 +3,7 @@
 
 export const mediatrackDriverConfig = {
   name: "MediaTrack",
+  label: "MediaTrack",
   default_mount_path: "/mediatrack",
   common: [
     {

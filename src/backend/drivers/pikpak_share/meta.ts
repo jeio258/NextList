@@ -3,6 +3,7 @@
 
 export const pikPakShareDriverConfig = {
   name: "PikPakShare",
+  label: "PikPak 分享",
   default_mount_path: "/pikpak_share",
   common: [
     {

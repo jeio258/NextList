@@ -1,5 +1,13 @@
 import { resolvePath, getDb, saveDb } from "../model/db"
 import { FileItem, StorageDriver, calcFileType } from "../driver/base"
+import {
+  type ListingCacheRequest,
+  invalidateListingPaths,
+  invalidateStorageListing,
+  readListingCache,
+  resolveCacheExpirationMs,
+  writeListingCache,
+} from "./listing_cache"
 import { Onedrive } from "../../drivers/onedrive/driver"
 import { AliyundriveOpen } from "../../drivers/aliyundrive_open/driver"
 import { GoogleDrive } from "../../drivers/google_drive/driver"
@@ -74,6 +82,14 @@ import {
   normalizeWeiyunAddition,
 } from "../../drivers/weiyun/driver"
 import { AzureBlobDriver } from "../../drivers/azure_blob/driver"
+import { R2BindingDriver } from "../../drivers/r2_binding/driver"
+
+/**
+ * 存储被修改 / 禁用 / 删除时清空该存储的全部目录列表缓存。
+ * 本次写集不含 admin 侧，故只以导出函数形式留好接线点：
+ * admin 的存储增删改分支在落库成功后调用 invalidateStorageListing(id)。
+ */
+export { invalidateStorageListing }
 
 // LocalDriver is not available in Cloudflare Workers (no fs module).
 // When running in Node.js container mode, import dynamically on first use.
@@ -190,6 +206,204 @@ function parseAddition(storageConfig?: any): any {
   return typeof additionStr === "string"
     ? JSON.parse(additionStr || "{}")
     : additionStr
+}
+
+// ── 目录列表缓存接线（实现见 ./listing_cache.ts）───────────────────────────
+//
+// 缓存键 = 存储 id + 归一化物理路径 + 排序参数；值 = driver.list 的原始结果。
+// 失效点放在本层（所有写操作的唯一收敛点：fs.ts / webdav.ts / 内部递归调用
+// 都经过这里），而不是散落在各个 HTTP handler 里——否则 webdav 的 PUT/DELETE
+// 之后仍会读到 30 秒内的旧列表。
+
+/** 存储行 cache_expiration（秒）→ 毫秒 TTL；0 / 负数表示不缓存。 */
+function storageListingTtlMs(storageConfig?: any): number {
+  let raw = storageConfig?.cache_expiration
+  if (raw === undefined || raw === null || raw === "") {
+    // 兼容把该字段写进 addition 的历史配置。
+    try {
+      raw = parseAddition(storageConfig).cache_expiration
+    } catch {
+      raw = undefined
+    }
+  }
+  return resolveCacheExpirationMs(raw)
+}
+
+/**
+ * 参与服务端排序的参数：驱动读 addition.order_by / order_direction，
+ * OpenList 兼容行可能把它们放在存储行顶层。存储行值为空时回落到 addition，
+ * 两处都纳入缓存键，避免不同排序共用一条缓存。
+ */
+function pickSortValue(rowValue: unknown, additionValue: unknown): string {
+  for (const candidate of [rowValue, additionValue]) {
+    if (candidate === undefined || candidate === null) continue
+    const text = String(candidate).trim()
+    if (text !== "") return text
+  }
+  return ""
+}
+
+function storageListingSort(storageConfig?: any): {
+  orderBy: string
+  orderDirection: string
+} {
+  let addition: any = {}
+  try {
+    addition = parseAddition(storageConfig) || {}
+  } catch {
+    addition = {}
+  }
+  return {
+    orderBy: pickSortValue(storageConfig?.order_by, addition?.order_by),
+    orderDirection: pickSortValue(
+      storageConfig?.order_direction,
+      addition?.order_direction,
+    ),
+  }
+}
+
+function storageListingCacheRequest(
+  storageConfig: any,
+  physicalPath: string,
+): ListingCacheRequest {
+  return {
+    storageId: storageConfig?.id,
+    physicalPath,
+    ...storageListingSort(storageConfig),
+    // 存储配置代际：admin 侧还没有接线 invalidateStorageListing，
+    // 用 modified 作键的一部分，保证编辑存储后不会读到旧配置的结果。
+    configVersion: storageConfig?.modified,
+  }
+}
+
+/**
+ * 清除某个物理目录的列表缓存。
+ * `includeDescendants` 用于目录本身被删除 / 重命名 / 移动的场景：其子目录
+ * 缓存挂在旧物理路径上，必须一并作废，否则同路径重新创建后会读到旧内容。
+ */
+function invalidatePhysicalListing(
+  storageConfig: any,
+  physicalPath: string | null | undefined,
+  includeDescendants = false,
+): void {
+  if (!storageConfig?.id || !physicalPath) return
+  invalidateListingPaths(storageConfig.id, [
+    { path: physicalPath, includeDescendants },
+  ])
+}
+
+/**
+ * 父目录物理路径（仅限存储内部）。physical 由 resolvePath 归一化，直接截掉
+ * 最后一段；相对路径为空（挂载根）时没有父目录，返回 null。
+ */
+function physicalParentOf(
+  physicalPath: string | null | undefined,
+  relativePath: string | null | undefined,
+): string | null {
+  if (!physicalPath) return null
+  const relSegments = String(relativePath || "/")
+    .split("/")
+    .filter(Boolean)
+  if (relSegments.length === 0) return null
+  const index = physicalPath.lastIndexOf("/")
+  if (index <= 0) return null
+  return physicalPath.slice(0, index)
+}
+
+/** 目录物理路径 + 子项名 → 子项物理路径。 */
+function physicalChildOf(
+  parentPhysical: string | null | undefined,
+  name: string,
+): string | null {
+  if (!parentPhysical) return null
+  const cleanName = String(name || "")
+    .split("/")
+    .filter(Boolean)
+    .join("/")
+  if (!cleanName) return null
+  const base = String(parentPhysical).replace(/\/+$/, "")
+  return (base ? base + "/" : "/") + cleanName
+}
+
+/**
+ * 清某个具名目标（可能带子路径，如 "a/b.txt"）相关的缓存：
+ * 沿途每一级中间目录的列表都变了，目标自身则连同子树一起失效。
+ */
+function invalidateNamedTarget(
+  storageConfig: any,
+  dirPhysical: string | null | undefined,
+  name: string,
+): void {
+  if (!storageConfig?.id || !dirPhysical) return
+  const segments = String(name || "")
+    .split("/")
+    .filter(Boolean)
+  if (segments.length === 0) return
+  let parentPhysical: string | null = dirPhysical
+  for (let index = 0; index < segments.length - 1; index++) {
+    parentPhysical = physicalChildOf(parentPhysical, segments[index])
+    invalidatePhysicalListing(storageConfig, parentPhysical)
+  }
+  invalidatePhysicalListing(
+    storageConfig,
+    physicalChildOf(parentPhysical, segments[segments.length - 1]),
+    true,
+  )
+}
+
+/**
+ * 目录内批量写操作（remove / move / copy）成功后的失效：
+ *  - 目录自身的列表必然变化；
+ *  - 每个具名子项（可能是目录、可能带子路径）的子树缓存作废；
+ *  - names 为空表示操作对象就是目录本身：父目录与自身子树一起失效。
+ */
+function invalidateAfterDirectoryWrite(
+  resolved: {
+    storage?: any
+    physical?: string | null
+    relative?: string | null
+  },
+  names: string[] | undefined,
+): void {
+  const storageConfig = resolved?.storage
+  if (!storageConfig?.id) return
+  if (names && names.length > 0) {
+    invalidatePhysicalListing(storageConfig, resolved.physical)
+    for (const name of names) {
+      invalidateNamedTarget(storageConfig, resolved.physical, name)
+    }
+    return
+  }
+  invalidatePhysicalListing(
+    storageConfig,
+    physicalParentOf(resolved.physical, resolved.relative),
+  )
+  invalidatePhysicalListing(storageConfig, resolved.physical, true)
+}
+
+/**
+ * 按虚拟路径失效列表缓存：清除其父目录的列表，`includeDescendants` 时连同
+ * 该路径自身的子树一起清除。
+ * 供绕过本文件写操作层的调用方使用（如 fs.ts 分片上传完成后直接落盘）。
+ */
+export async function invalidateListingForVirtualPath(
+  virtualPath: string,
+  options: { includeDescendants?: boolean } = {},
+): Promise<void> {
+  try {
+    const resolved = await resolvePath(virtualPath)
+    const storageConfig = resolved.storage
+    if (!storageConfig) return
+    invalidatePhysicalListing(
+      storageConfig,
+      physicalParentOf(resolved.physical, resolved.relative),
+    )
+    if (options.includeDescendants) {
+      invalidatePhysicalListing(storageConfig, resolved.physical, true)
+    }
+  } catch {
+    // 路径解析不出来（无存储 / 已被删除）时没有可失效的缓存
+  }
 }
 
 export async function getDriver(
@@ -770,6 +984,9 @@ export async function getDriver(
   } else if (normDriver === "openlist") {
     driver = new DriverOpenlist(parseAddition(storageConfig))
     await driver.init?.()
+  } else if (normDriver === "r2binding" || normDriver === "r2bind") {
+    driver = new R2BindingDriver(parseAddition(storageConfig))
+    await driver.init?.()
   } else if (
     normDriver === "s3" ||
     normDriver === "doge" ||
@@ -935,13 +1152,27 @@ export async function listItems(
   let driverName = "Virtual"
 
   if (resolved.storage) {
-    driverName = resolved.storage.driver
-    const driver = await getDriver(driverName, resolved.storage)
-    try {
-      // Get raw items from driver
-      items = await driver.list(virtualPath, resolved.physical!)
-    } finally {
-      await flushPendingDriverState(driverName, resolved.storage, driver)
+    const storageConfig = resolved.storage
+    driverName = storageConfig.driver
+    // 只缓存 driver.list 的原始结果；挂载点合并、类型补齐仍在下面按请求实时
+    // 完成，返回结构与分页语义（在 fs.ts）保持不变。
+    const cacheRequest = storageListingCacheRequest(
+      storageConfig,
+      resolved.physical!,
+    )
+    const ttlMs = storageListingTtlMs(storageConfig)
+    const cached = readListingCache(cacheRequest, ttlMs)
+    if (cached) {
+      items = cached
+    } else {
+      const driver = await getDriver(driverName, storageConfig)
+      try {
+        // Get raw items from driver
+        items = await driver.list(virtualPath, resolved.physical!)
+      } finally {
+        await flushPendingDriverState(driverName, storageConfig, driver)
+      }
+      if (ttlMs > 0) writeListingCache(cacheRequest, items)
     }
   } else if (!resolved.isVirtual) {
     throw new Error("failed get storage: storage not found")
@@ -1003,6 +1234,25 @@ export async function getItem(
     }
   }
 
+  // 挂载点根目录永远是目录：对象存储类驱动（R2/S3/Azure/USS…）没有"目录对象"，
+  // 对根路径调用 get() 会 head 一个空 key 然后抛 "object not found"。
+  // 这是一个跨驱动的契约问题，在存储层统一处理，而不是逐个驱动打补丁。
+  if (resolved.relative === "/" || resolved.relative === "") {
+    const name = resolved.cleanPath.split("/").filter(Boolean).pop() || "/"
+    return {
+      item: {
+        name,
+        size: 0,
+        is_dir: true,
+        modified: new Date().toISOString(),
+        sign: "",
+        type: 1,
+      },
+      provider: resolved.storage?.driver || "",
+      rawUrl: "",
+    }
+  }
+
   const driverName = resolved.storage ? resolved.storage.driver : "Local"
   const driver = await getDriver(driverName, resolved.storage)
   let item: FileItem
@@ -1036,6 +1286,11 @@ export async function makeDirectory(virtualPath: string): Promise<void> {
       driver,
     )
   }
+  // 新目录出现在父目录的列表里
+  invalidatePhysicalListing(
+    resolved.storage,
+    physicalParentOf(resolved.physical, resolved.relative),
+  )
 }
 
 export async function renameItem(
@@ -1056,6 +1311,12 @@ export async function renameItem(
       driver,
     )
   }
+  const parentPhysical = physicalParentOf(resolved.physical, resolved.relative)
+  // 父目录列表改名了；旧路径子树作废（否则同路径重建后会读到旧内容）；
+  // 新路径沿途的目录与子树同理（newName 可能带子路径）。
+  invalidatePhysicalListing(resolved.storage, parentPhysical)
+  invalidatePhysicalListing(resolved.storage, resolved.physical, true)
+  invalidateNamedTarget(resolved.storage, parentPhysical, newName)
 }
 
 export async function removeItems(dir: string, names: string[]): Promise<void> {
@@ -1080,6 +1341,7 @@ export async function removeItems(dir: string, names: string[]): Promise<void> {
       driver,
     )
   }
+  invalidateAfterDirectoryWrite(dirResolved, names)
 }
 
 export async function moveItems(
@@ -1114,6 +1376,9 @@ export async function moveItems(
       driver,
     )
   }
+  // 源目录少了几项、目标目录多了几项；两端可能属于不同存储。
+  invalidateAfterDirectoryWrite(srcDirResolved, names)
+  invalidateAfterDirectoryWrite(dstDirResolved, names)
 }
 
 export async function copyItems(
@@ -1147,6 +1412,8 @@ export async function copyItems(
       driver,
     )
   }
+  // 源目录不变，只失效目标端。
+  invalidateAfterDirectoryWrite(dstDirResolved, names)
 }
 
 export async function putItem(
@@ -1167,6 +1434,11 @@ export async function putItem(
       driver,
     )
   }
+  // 文件创建 / 覆盖：父目录列表变化
+  invalidatePhysicalListing(
+    resolved.storage,
+    physicalParentOf(resolved.physical, resolved.relative),
+  )
 }
 
 /**
@@ -1216,6 +1488,7 @@ function joinVirtualPath(dir: string, name: string): string {
  * `renameObjects`: [{ src_name, new_name }] (frontend RenameObj shape).
  * Each item is attempted independently; failures are collected and reported
  * together so one bad item does not abort the whole batch.
+ * Cache invalidation is inherited from renameItem (per item, after success).
  */
 export async function batchRenameItems(
   srcDir: string,
@@ -1246,6 +1519,8 @@ export async function batchRenameItems(
  * empty folders collapse fully). The requested srcDir itself is kept, and
  * storage mount points are never removed. Bounded by MAX_VISITED / MAX_DEPTH
  * to avoid runaway traversal on large trees.
+ * Each removal goes through removeItems, so the re-list below always sees a
+ * fresh directory (listing cache invalidated by the write itself).
  */
 export async function removeEmptyDirectories(srcDir: string): Promise<number> {
   const MAX_VISITED = 2000
