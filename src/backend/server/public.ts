@@ -1,14 +1,13 @@
 import { Hono } from "hono"
 import { getDb } from "../internal/model/db"
+import { isInstallRequired } from "./install"
 
 export const publicRouter = new Hono()
 
-publicRouter.get("/settings", async (c) => {
-  const db = await getDb(c.env)
-
-  // Default settings aligned with Go backend InitialSettings()
-  // Source: internal/bootstrap/data/setting.go + internal/conf/const.go
-  const settingsObj: Record<string, string> = {
+// Default settings aligned with Go backend InitialSettings()
+// Source: internal/bootstrap/data/setting.go + internal/conf/const.go
+// 仅 SETTINGS_WHITELIST 内的键会被下发，此处保留全量默认值供参考与未来放开。
+const SETTINGS_DEFAULTS: Record<string, string> = {
     // --- Site ---
     title: "NextList Serverless",
     site_title: "NextList Serverless",
@@ -92,21 +91,95 @@ publicRouter.get("/settings", async (c) => {
     non_efs_zip_encoding: "UTF-8",
   }
 
-  // Override with user-configured settings from database
-  db.settings.forEach((s: any) => {
-    if (s.key && s.value !== undefined) {
-      settingsObj[s.key] = s.value
-      // Handle legacy key alias
-      if (s.key === "site_title") {
-        settingsObj["title"] = s.value
-      }
-    }
-  })
+/**
+ * /public/settings 与 /public/bootstrap 下发的键白名单。
+ *
+ * 来源：静态扫描 src/ 内 getSetting / getSettingBool / getSettingNumber 的
+ * 字面量参数；仅 src/store/settings.ts 的 getPreviews() 按类型动态取键，
+ * 其取值域是 external_previews / iframe_previews，故一并列入。
+ * 白名单外的新键不会下发（前端 getSetting 会退化到
+ * src/store/settings.ts 的 DEFAULT_SETTINGS 兜底），新增取键点时须同步此数组。
+ *
+ * 核对命令（输出应与本数组逐项一致）：
+ *   grep -rhoE "getSetting(Bool|Number)?\\(['\"][^'\"]+" src --include=*.ts --include=*.tsx \
+ *     | sed -E "s/.*\\(['\"]//" | sort -u
+ */
+const SETTINGS_WHITELIST: readonly string[] = [
+  "announcement",
+  "audio_autoplay",
+  "audio_cover",
+  "default_page_size",
+  "external_previews",
+  "filter_readme_scripts",
+  "hide_files",
+  "home_container",
+  "home_icon",
+  "iframe_previews",
+  "ldap_login_enabled",
+  "ldap_login_tips",
+  "logo",
+  "main_color",
+  "package_download",
+  "pagination_type",
+  "preview_download_by_default",
+  "readme_autorender",
+  "search_index",
+  "settings_layout",
+  "share_icon",
+  "share_preview",
+  "share_preview_download_by_default",
+  "share_summary_content",
+  "show_disk_usage_in_plain_text",
+  "site_title",
+  "sso_compatibility_mode",
+  "sso_login_enabled",
+  "sso_login_platform",
+  "version",
+  "video_autoplay",
+]
 
+const WHITELIST = new Set(SETTINGS_WHITELIST)
+
+/** 白名单内的默认值 + 数据库覆盖值 */
+const buildSettings = (db: any): Record<string, string> => {
+  const settingsObj: Record<string, string> = {}
+  SETTINGS_WHITELIST.forEach((key) => {
+    settingsObj[key] = SETTINGS_DEFAULTS[key] ?? ""
+  })
+  ;(db.settings || []).forEach((s: any) => {
+    if (!s || s.value === undefined || !WHITELIST.has(s.key)) return
+    settingsObj[s.key] = s.value
+  })
+  return settingsObj
+}
+
+/** 访客账号是否存在且未被禁用 */
+const isGuestEnabled = (db: any): boolean => {
+  const guest = (db.users || []).find((u: any) => u.username === "guest")
+  return !!guest && !guest.disabled
+}
+
+publicRouter.get("/settings", async (c) => {
+  const db = await getDb(c.env)
   return c.json({
     code: 200,
     message: "success",
-    data: settingsObj,
+    data: buildSettings(db),
+  })
+})
+
+// GET /api/public/bootstrap — 首屏聚合：{ settings, guest, install_required }。
+// 前端启动只打这一次，替代原来的 /public/settings + /public/guest + /install/status。
+publicRouter.get("/bootstrap", async (c) => {
+  const db = await getDb(c.env)
+  return c.json({
+    code: 200,
+    message: "success",
+    data: {
+      settings: buildSettings(db),
+      guest: isGuestEnabled(db),
+      install_required: await isInstallRequired(c.env),
+    },
   })
 })
 
@@ -115,9 +188,11 @@ publicRouter.get("/settings", async (c) => {
 // as a guest and redirecting unauthenticated visitors to the login page.
 publicRouter.get("/guest", async (c) => {
   const db = await getDb(c.env)
-  const guest = (db.users || []).find((u: any) => u.username === "guest")
-  const enabled = !!guest && !guest.disabled
-  return c.json({ code: 200, message: "success", data: { enabled } })
+  return c.json({
+    code: 200,
+    message: "success",
+    data: { enabled: isGuestEnabled(db) },
+  })
 })
 
 publicRouter.get("/archive_extensions", (c) => {

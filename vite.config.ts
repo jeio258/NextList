@@ -1,7 +1,6 @@
 import path from "path"
 import { defineConfig } from "vite"
 import solidPlugin from "vite-plugin-solid"
-import legacy from "@vitejs/plugin-legacy"
 import { viteStaticCopy } from "vite-plugin-static-copy"
 import devServer from "@hono/vite-dev-server"
 
@@ -28,9 +27,6 @@ export default defineConfig({
         /^\/favicon.ico$/,
         /^\/manifest.json$/,
       ],
-    }),
-    legacy({
-      targets: ["defaults"],
     }),
     process.env.VITE_LITE !== "true"
       ? viteStaticCopy({
@@ -69,8 +65,18 @@ export default defineConfig({
   ],
   base: "/",
   build: {
-    // target: "es2015", //next
-    // polyfillDynamicImport: false,
+    // @vitejs/plugin-legacy 移除前会隐式把现代构建目标设为下列值；
+    // 显式保留可确保现代产物与此前一致（不再生成 legacy 双份包）。
+    target: [
+      "es2020",
+      "edge105",
+      "firefox106",
+      "chrome105",
+      "safari16.4",
+      "ios16.4",
+    ],
+    // 同上：插件曾把 CSS 目标压到 chrome61（rgba 降级），保留以保持产物不变
+    cssTarget: "chrome61",
   },
   server: {
     host: "0.0.0.0",

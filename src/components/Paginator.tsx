@@ -14,6 +14,7 @@ import { createMemo, For, mergeProps, Show } from "solid-js"
 import { createStore } from "solid-js/store"
 import { FaSolidAngleLeft, FaSolidAngleRight } from "solid-icons/fa"
 import { TbSelector } from "solid-icons/tb"
+import { useT } from "~/hooks"
 
 export interface PaginatorProps {
   colorScheme?:
@@ -34,6 +35,7 @@ export interface PaginatorProps {
   setResetCallback?: (callback: () => void) => void
 }
 export const Paginator = (props: PaginatorProps) => {
+  const t = useT()
   const merged = mergeProps(
     {
       maxShowPage: 4,
@@ -94,7 +96,7 @@ export const Paginator = (props: PaginatorProps) => {
           <IconButton
             size={size}
             icon={<FaSolidAngleLeft />}
-            aria-label="Previous"
+            aria-label={t("home.pagination.previous")}
             colorScheme={merged.colorScheme}
             onClick={() => {
               onPageChange(store.current - 1)
@@ -165,7 +167,7 @@ export const Paginator = (props: PaginatorProps) => {
           <IconButton
             size={size}
             icon={<FaSolidAngleRight />}
-            aria-label="Next"
+            aria-label={t("home.pagination.next")}
             colorScheme={merged.colorScheme}
             onClick={() => {
               onPageChange(store.current + 1)

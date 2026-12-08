@@ -2,7 +2,11 @@ import { Hono } from "hono"
 import { setupRouter } from "./server/router"
 import { rawRouter } from "./server/raw"
 import { webdavRouter } from "./server/webdav"
-import { setEnvCtx } from "./internal/model/db"
+import {
+  getSettingsView,
+  runInDbRequestScope,
+  setEnvCtx,
+} from "./internal/model/db"
 
 const app = new Hono()
 
@@ -14,6 +18,31 @@ export function setSpaFallbackHtml(html: string) {
   spaFallbackHtml = html
 }
 
+// 站点设置里的"自定义头部/自定义脚本"（customize_head / customize_body）。
+// SPA 由 ASSETS/KV 直出，注入只能发生在服务端这一层。
+// 缓存键 = (revision + 模板)：rev 未变时同一份模板只拼装一次；settings 取自
+// db.ts 的内存索引，命中缓存不触发 getDb 装配。
+let composedIndex: { key: string; html: string } | null = null
+
+export function resetCustomHtmlCache() {
+  composedIndex = null
+}
+
+/** 导出仅供测试：注入缓存行为需要直接验证 */
+export async function composeIndexHtml(template: string): Promise<string> {
+  const view = await getSettingsView()
+  const key = `${view.rev ?? "none"}\u0000${template}`
+  if (composedIndex?.key === key) return composedIndex.html
+
+  const head = String(view.settings.customize_head ?? "").trim()
+  const body = String(view.settings.customize_body ?? "").trim()
+  let html = template
+  if (head) html = html.replace(/<\/head>/i, `${head}\n</head>`)
+  if (body) html = html.replace(/<\/body>/i, `${body}\n</body>`)
+  composedIndex = { key, html }
+  return html
+}
+
 app.use("*", async (c, next) => {
   const start = Date.now()
   // 关键：每个请求注入 KV binding 上下文（CF Workers 多实例/冷启动时
@@ -21,8 +50,11 @@ app.use("*", async (c, next) => {
   // 网盘账号密码与 access_token 无法从 KV 持久化读取）
   setEnvCtx(c.env)
   console.log(`[Backend] ${c.req.method} ${c.req.path}`)
-  await next()
-  console.log(`[Backend] ${c.res.status} (${Date.now() - start}ms)`)
+  // 请求级 db 作用域：同一请求内多次 getDb 只探测一次 backend revision
+  await runInDbRequestScope(async () => {
+    await next()
+    console.log(`[Backend] ${c.res.status} (${Date.now() - start}ms)`)
+  })
 })
 
 // 在 Serverless 环境中，所有逻辑都是无状态的且由请求触发。
@@ -42,7 +74,66 @@ app.route("/p", rawRouter)
 // PROPFIND/PUT/MOVE/... never fall through to index.html
 app.route("/dav", webdavRouter)
 
-// Catch-all handler for static assets & SPA frontend serving via Cloudflare Assets
+// 带内容哈希的构建产物（/assets/*、/static/*）可安全长期强缓存。
+// HTML 入口、/api/*、/dav 等动态路径绝不加该头。
+const IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable"
+const IMMUTABLE_PREFIXES = ["/assets/", "/static/"]
+
+/** 解码并折叠 `.` / `..`，避免 `/assets/../index.html` 之类误命中强缓存。 */
+function normalizePathname(pathname: string): string {
+  let decoded = pathname
+  try {
+    decoded = decodeURIComponent(pathname)
+  } catch {
+    // 非法百分号编码：保持原样，后续判定自然不会命中静态前缀
+  }
+  const segments: string[] = []
+  for (const segment of decoded.split("/")) {
+    if (segment === "" || segment === ".") continue
+    if (segment === "..") {
+      segments.pop()
+      continue
+    }
+    segments.push(segment)
+  }
+  return `/${segments.join("/")}`
+}
+
+/** 是否为可长期强缓存的静态产物路径（导出仅供测试）。 */
+export function isImmutableAssetPath(pathname: string): boolean {
+  const normalized = normalizePathname(pathname)
+  return IMMUTABLE_PREFIXES.some((prefix) => normalized.startsWith(prefix))
+}
+
+/** 静态产物响应改写为长缓存（保留状态码、ETag 等原有头部）。 */
+function withImmutableCache(res: Response): Response {
+  const headers = new Headers(res.headers)
+  headers.set("Cache-Control", IMMUTABLE_CACHE_CONTROL)
+  return new Response(res.body, {
+    status: res.status,
+    statusText: res.statusText,
+    headers,
+  })
+}
+
+/** 直出 index.html 时注入自定义头部/脚本，并统一 no-cache。 */
+async function serveIndexFromResponse(
+  c: any,
+  res: Response,
+): Promise<Response> {
+  const headers = new Headers(res.headers)
+  headers.set(
+    "Cache-Control",
+    "public, max-age=0, s-maxage=60, must-revalidate",
+  )
+  headers.set("Content-Type", "text/html; charset=utf-8")
+  if (c.req.method === "HEAD" || res.status !== 200) {
+    return new Response(res.body, { status: res.status, headers })
+  }
+  const html = await composeIndexHtml(await res.text())
+  return new Response(html, { status: 200, headers })
+}
+
 app.all("*", async (c) => {
   const env = c.env as any
   if (env && env.ASSETS && typeof env.ASSETS.fetch === "function") {
@@ -53,20 +144,30 @@ app.all("*", async (c) => {
       // 会被 Cloudflare 边缘/浏览器长期缓存，导致旧 HTML 引用旧 hash 的 JS/CSS。
       // 只对 HTML 入口 no-cache（JS/CSS 带 hash 可安全长期缓存）。
       if (url.pathname === "/" || url.pathname === "/index.html") {
-        const headers = new Headers(res.headers)
-        headers.set("Cache-Control", "no-cache, must-revalidate")
-        return new Response(res.body, { status: res.status, headers })
+        return serveIndexFromResponse(c, res)
+      }
+      // 静态产物强缓存：仅作用于 ASSETS 实际命中的 /assets/*、/static/*。
+      // SPA fallback 与 EdgeOne 内联壳仍走 no-cache。
+      if (isImmutableAssetPath(url.pathname)) {
+        return withImmutableCache(res)
       }
       return res
     }
     // SPA fallback: return index.html for non-asset routes (e.g. /login, /manage)
-    const indexReq = new Request(`${url.origin}/index.html`, c.req.raw)
-    return env.ASSETS.fetch(indexReq)
+    // 不能取 /index.html：Cloudflare Assets 会把 *.html 301 到无后缀路径，
+    // 我们把这个 301 原样返回给浏览器，就表现为"访问任何深层路径都被跳回首页"。
+    // 统一从 "/" 取模板（Assets 对 "/" 直接 200 返回 index.html，不重定向）。
+    const indexReq = new Request(new URL("/", url).toString(), c.req.raw)
+    return serveIndexFromResponse(c, await env.ASSETS.fetch(indexReq))
   }
   // EdgeOne 等 ASSETS 缺席的环境：直接返回构建期内联的 SPA 壳，
   // 避免前端路由（/@manage/* 等）落到 404 文本导致整站不可达
   if (spaFallbackHtml && (c.req.method === "GET" || c.req.method === "HEAD")) {
-    return c.body(spaFallbackHtml, 200, {
+    const html =
+      c.req.method === "HEAD"
+        ? spaFallbackHtml
+        : await composeIndexHtml(spaFallbackHtml)
+    return c.body(html, 200, {
       "Content-Type": "text/html; charset=utf-8",
       // HTML 入口必须 no-cache，否则新版本部署后旧 HTML 仍引用旧 hash 的 JS/CSS
       "Cache-Control": "no-cache, must-revalidate",

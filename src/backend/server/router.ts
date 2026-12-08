@@ -16,6 +16,7 @@ import { mcpRouter } from "./mcp"
 import { debugRouter } from "./debug"
 import { shareRouter } from "./share"
 import { updatePwdHandler } from "./user"
+import { getDb, getKvStatus, getStorageDiagnostics } from "../internal/model/db"
 
 export function setupRouter(app: Hono) {
   // CORS Middleware
@@ -61,8 +62,50 @@ export function setupRouter(app: Hono) {
     c.json({
       ok: true,
       name: "NextList",
-      version: "alpha0.1.2",
+      version: "alpha0.2.1",
       environment: (c.env as any)?.ENVIRONMENT || "development",
     }),
   )
+
+  // 存储自检：不需要登录，只暴露后端类型/条数/错误文本，不含任何密钥。
+  // 用来区分「站点跑在哪个 Worker」以及「配置到底有没有落盘」。
+  app.get("/healthz", async (c) => {
+    // 轻量版：优先读进程内诊断；若本 isolate 还没解析过后端（首次请求），
+    // 做一次 getDb 把 backend/revision 填充起来，之后就不再打 D1。
+    let diag = getStorageDiagnostics()
+    if (diag.backend === "memory") {
+      try {
+        await getDb(c.env)
+      } catch {}
+      diag = getStorageDiagnostics()
+    }
+    const payload: Record<string, any> = {
+      ok: diag.backend !== "memory" && !diag.last_read_error,
+      name: "NextList",
+      version: "alpha0.2.1",
+      backend: diag.backend,
+      platform: diag.platform,
+      layout: diag.layout,
+      revision: diag.revision,
+      read_error: diag.last_read_error,
+      last_save: diag.last_save,
+    }
+    if (String(c.req.query("deep") || "") === "1") {
+      try {
+        const db = await getDb(c.env)
+        const status = await getKvStatus(c.env)
+        payload.deep = true
+        payload.counts = status.counts
+        payload.settings = db.settings?.length || 0
+        payload.storages = db.storages?.length || 0
+        payload.users = db.users?.length || 0
+        payload.ok = !getStorageDiagnostics().last_read_error &&
+          (payload.settings > 0 || payload.users > 0)
+      } catch (err: any) {
+        payload.error = err?.message || String(err)
+        payload.ok = false
+      }
+    }
+    return c.json(payload, payload.ok ? 200 : 503)
+  })
 }
