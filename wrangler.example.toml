@@ -1,0 +1,46 @@
+# 最小部署模板：复制为 `wrangler.toml` 后按需启用绑定。
+# 注意：绑定一旦从配置里删掉，下次部署就会解绑（worker 看不到该库，
+# 表现为"数据全没了"）。已有数据的生产实例请保留原绑定段。
+name = "nextlist"
+main = "src/backend/worker.ts"
+compatibility_date = "2026-08-04"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = true
+
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+# 必须让 "/" 与 "/index.html" 走 Worker，否则服务端注入
+# customize_head / customize_body 不生效（Assets 会先直出静态文件）。
+run_worker_first = ["/", "/index.html", "/*.html"]
+
+[vars]
+ENVIRONMENT = "production"
+
+# ── 持久化：至少启用一种，否则数据只存在内存里（冷启动即丢） ──────────────
+#
+# 方案 A（推荐）：只用 D1，不需要 KV
+#   1) wrangler d1 create nextlist
+#   2) 填入下面的 database_id
+#   3) wrangler d1 migrations apply nextlist --remote
+#   4) 设置 JWT_SECRET secret（无 KV 时这是登录态的唯一稳定来源）
+#
+# [[d1_databases]]
+# binding = "DB"
+# database_name = "nextlist"
+# database_id = "<your-d1-database-id>"
+# migrations_dir = "migrations"
+#
+# 方案 B：只用 KV（整库单键、低配额模式）
+#
+# [[kv_namespaces]]
+# binding = "NEXTLIST_KV"
+# id = "<your-kv-namespace-id>"
+#
+# 方案 C：两者都绑（D1 作主存储，KV 只存 JWT 密钥/登录计数/操作日志）
+#   注意：不要把同一个 KV 命名空间复用到多个 Worker 上。
+
+# ── 机密：不要写进本文件，用 wrangler secret put 设置 ────────────────────
+# wrangler secret put JWT_SECRET        # ≥32 位随机串，未设置时每次冷启动会随机
+# wrangler secret put ADMIN_PASSWORD    # 首次初始化用，完成后可删除
+# wrangler secret put ADMIN_USERNAME

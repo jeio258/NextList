@@ -1,0 +1,8 @@
+#!/usr/bin/env sh
+# 拒绝提交信息里出现"字面 \n"（shell 双引号里 -m "a\nb" 不会被解释成换行）。
+# 正确做法：git commit -F 文件，或用单引号/heredoc 写消息。
+msg=$(cat "$1")
+if printf '%s' "$msg" | grep -q '\\n'; then
+  echo "[commit-msg] 提交信息包含字面 \\n，请改用 git commit -F <file> 或单引号/heredoc 写消息。" >&2
+  exit 1
+fi

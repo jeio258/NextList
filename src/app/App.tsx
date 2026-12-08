@@ -12,7 +12,12 @@ import {
 import { Portal } from "solid-js/web"
 import { Error, FullScreenLoading } from "~/components"
 import { useLoading, useRouter, useT } from "~/hooks"
-import { installRequired, setInstallRequired, setSettings } from "~/store"
+import {
+  setGuestEnabled,
+  installRequired,
+  setInstallRequired,
+  setSettings,
+} from "~/store"
 import { Resp } from "~/types"
 import { base_path, bus, initPluginEngine, r } from "~/utils"
 import { MustUser, UserOrGuest } from "./MustUser"
@@ -43,49 +48,31 @@ const App: Component = () => {
   })
 
   const [err, setErr] = createSignal<string[]>([])
-  const [loading, data] = useLoading(() =>
-    Promise.all([
-      (async () => {
-        const resp = (await r.get("/public/settings")) as Resp<
-          Record<string, string>
-        >
-        if (resp && resp.code === 200) {
-          setSettings(resp.data)
-        } else {
-          console.warn(
-            "Using client-side fallback settings due to API failure:",
-            resp?.message || "unknown",
-          )
-          const defaultSettings = {
-            site_title: "NextList",
-            logo: "/logo.png",
-            favicon: "/favicon.png",
-            announcement:
-              "欢迎使用 NextList! (运行于 Serverless 离线 fallback 模式)",
-            main_color: "#1890ff",
-            home_container: "hope_container",
-            home_icon: "nextlist",
-            settings_layout: "simple",
-            version: "alpha0.1.2",
-          }
-          setSettings(defaultSettings)
-        }
-      })(),
-      (async () => {
-        // 安装状态独立获取：失败时不阻塞主流程（保持未知，不触发跳转）
-        try {
-          const resp = (await r.get("/install/status")) as Resp<{
-            required: boolean
-          }>
-          if (resp && resp.code === 200) {
-            setInstallRequired(!!resp.data?.required)
-          }
-        } catch {
-          // 状态未知时不做任何跳转
-        }
-      })(),
-    ]),
-  )
+  const [loading, data] = useLoading(async () => {
+    // 首屏只打一次聚合接口：settings（白名单）+ guest + install_required
+    try {
+      const resp = (await r.get("/public/bootstrap")) as Resp<{
+        settings: Record<string, string>
+        guest: boolean
+        install_required: boolean
+      }>
+      if (resp && resp.code === 200) {
+        setSettings(resp.data?.settings || {})
+        setGuestEnabled(!!resp.data?.guest)
+        setInstallRequired(!!resp.data?.install_required)
+        return
+      }
+      console.warn(
+        "Using client-side fallback settings due to API failure:",
+        resp?.message || "unknown",
+      )
+    } catch (e) {
+      console.warn("Using client-side fallback settings due to API failure:", e)
+    }
+    // 离线 fallback：默认设置由 store 的 DEFAULT_SETTINGS 兜底合并；
+    // 安装状态保持未知（不触发跳转），guest 保持未知（沿用允许访客）
+    setSettings({})
+  })
   data()
 
   // 安装向导路由守卫：全新实例把所有入口引到 /install；
