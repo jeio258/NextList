@@ -2,12 +2,13 @@
  * 审计日志模块 (Audit Log)
  * 添加日期: 2026-09-05
  *
- * 记录所有敏感操作，用于安全审计和合规性
- * 支持：
- * - 用户认证事件（登录、登出、失败）
- * - 权限变更
- * - 文件操作（上传、删除、分享）
- * - 配置变更
+ * 只记录认证事件（登录成功 / 登录失败 / 登出）。
+ * 文件操作日志见 internal/model/oplog.ts —— 两套日志语义不重叠：
+ * - pkg/audit：auth 事件（谁在何时以什么身份认证）
+ * - internal/model/oplog：文件操作（谁对哪个路径做了什么）
+ *
+ * 存储后端只有两个：InMemory（默认，供 auth 事件当前实例可见）与
+ * Console（输出到运行日志）。getAuditLogger 的返回接口保持不变。
  */
 
 import type { Context } from "hono"
@@ -23,16 +24,10 @@ export enum AuditLevel {
 }
 
 /**
- * 审计日志类别
+ * 审计日志类别（仅认证事件，文件操作走 oplog）
  */
 export enum AuditCategory {
   AUTH = "auth", // 认证相关
-  USER = "user", // 用户管理
-  FILE = "file", // 文件操作
-  SHARE = "share", // 分享操作
-  CONFIG = "config", // 配置变更
-  PERMISSION = "permission", // 权限变更
-  SYSTEM = "system", // 系统操作
 }
 
 /**
@@ -221,116 +216,6 @@ export class AuditLogger {
       "logout",
       "User logged out",
       { success: true },
-    )
-  }
-
-  /**
-   * 记录文件上传
-   */
-  async logFileUpload(
-    c: Context,
-    filePath: string,
-    fileSize: number,
-  ): Promise<void> {
-    await this.log(
-      c,
-      AuditLevel.INFO,
-      AuditCategory.FILE,
-      "upload",
-      `Uploaded file: ${filePath}`,
-      {
-        success: true,
-        resource_type: "file",
-        resource_name: filePath,
-        details: { file_size: fileSize },
-      },
-    )
-  }
-
-  /**
-   * 记录文件删除
-   */
-  async logFileDelete(
-    c: Context,
-    filePath: string,
-    success: boolean,
-  ): Promise<void> {
-    await this.log(
-      c,
-      success ? AuditLevel.CRITICAL : AuditLevel.ERROR,
-      AuditCategory.FILE,
-      "delete",
-      `Deleted file: ${filePath}`,
-      {
-        success,
-        resource_type: "file",
-        resource_name: filePath,
-      },
-    )
-  }
-
-  /**
-   * 记录权限变更
-   */
-  async logPermissionChange(
-    c: Context,
-    targetUsername: string,
-    oldRole: number,
-    newRole: number,
-  ): Promise<void> {
-    await this.log(
-      c,
-      AuditLevel.CRITICAL,
-      AuditCategory.PERMISSION,
-      "update_permission",
-      `Changed permission for user ${targetUsername}`,
-      {
-        success: true,
-        resource_type: "user",
-        resource_name: targetUsername,
-        details: { old_role: oldRole, new_role: newRole },
-      },
-    )
-  }
-
-  /**
-   * 记录用户创建
-   */
-  async logUserCreate(
-    c: Context,
-    username: string,
-    role: number,
-  ): Promise<void> {
-    await this.log(
-      c,
-      AuditLevel.INFO,
-      AuditCategory.USER,
-      "create",
-      `Created user: ${username}`,
-      {
-        success: true,
-        resource_type: "user",
-        resource_name: username,
-        details: { role },
-      },
-    )
-  }
-
-  /**
-   * 记录用户删除
-   */
-  async logUserDelete(c: Context, username: string): Promise<void> {
-    await this.log(
-      c,
-      AuditLevel.CRITICAL,
-      AuditCategory.USER,
-      "delete",
-      `Deleted user: ${username}`,
-      {
-        success: true,
-        resource_type: "user",
-        resource_name: username,
-      },
     )
   }
 
