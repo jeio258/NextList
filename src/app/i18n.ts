@@ -2,9 +2,29 @@ import * as i18n from "@solid-primitives/i18n"
 import { createResource, createSignal, createRoot } from "solid-js"
 export { i18n }
 
-// Statically import English and Chinese dictionaries to guarantee build-time/runtime bundling
-import enDict from "../lang/en/entry"
-import zhCNDict from "../lang/zh-CN/entry"
+// 语言字典一律按需加载：类型仅编译期存在（type-only import 不产生运行时代码），
+// 其余语言走下方 dictImports 的动态导入，避免把中英两套完整字典无条件打进首屏。
+import type enEntry from "../lang/en/entry"
+import type zhCNEntry from "../lang/zh-CN/entry"
+
+type EntryModule = { default: unknown }
+
+const dictImports = import.meta.glob("../lang/*/entry.ts") as Record<
+  string,
+  () => Promise<EntryModule>
+>
+
+/** 按语言代码定位 entry.ts 的动态导入器（大小写、zh 变体归一）。 */
+function entryImporterFor(locale: string): (() => Promise<EntryModule>) | null {
+  const loc = (locale || "").toLowerCase().replace(/_/g, "-")
+  const key = Object.keys(dictImports).find((k) => {
+    const normalized = k.replace(/\\/g, "/").toLowerCase()
+    return normalized.endsWith(`/${loc}/entry.ts`)
+  })
+  return key ? dictImports[key] : null
+}
+
+const unknownDict = {} as unknown
 
 // Glob search by Vite for index.json descriptors
 const rawLangs = import.meta.glob("../lang/*/index.json", {
@@ -70,46 +90,44 @@ if (!languages.some((lang) => lang.code === initialLang)) {
 }
 
 export type Lang = string
-export type RawDictionary = typeof enDict
+export type RawDictionary = typeof enEntry
 export type Dictionary = i18n.Flatten<RawDictionary>
-
-const dictImports = import.meta.glob("../lang/*/entry.ts")
 
 // Fetch and flatten the dictionary with high fault tolerance
 const fetchDictionary = async (locale: Lang): Promise<any> => {
-  try {
-    const loc = (locale || "zh-CN").toLowerCase()
-    if (loc === "en") {
-      return i18n.flatten(enDict as any) as any
+  const loc = (locale || "zh-CN").toLowerCase().replace(/_/g, "-")
+  const importer = entryImporterFor(loc)
+  if (importer) {
+    try {
+      const module = await importer()
+      const dictObj = module.default
+      if (dictObj && typeof dictObj === "object") {
+        return i18n.flatten(dictObj as any) as any
+      }
+    } catch (err) {
+      console.error(`Error loading dictionary for locale: ${locale}`, err)
     }
-    if (loc === "zh-cn" || loc === "zh_cn" || loc === "zh") {
-      return i18n.flatten(zhCNDict as any) as any
-    }
-
-    const importKey = Object.keys(dictImports).find((key) => {
-      const normalized = key.replace(/\\/g, "/").toLowerCase()
-      return normalized.endsWith(`/${loc}/entry.ts`)
-    })
-    const importer = importKey ? dictImports[importKey] : undefined
-    if (!importer) {
-      console.warn(`Dictionary not found for locale: ${locale}. Falling back.`)
-      const fallback = loc.startsWith("zh") ? zhCNDict : enDict
-      return i18n.flatten(fallback as any) as any
-    }
-    const module = (await importer()) as { default: RawDictionary }
-    const dictObj = module.default
-    if (!dictObj || typeof dictObj !== "object") {
-      const fallback = loc.startsWith("zh") ? zhCNDict : enDict
-      return i18n.flatten(fallback as any) as any
-    }
-    return i18n.flatten(dictObj as any) as any
-  } catch (err) {
-    console.error(`Error loading dictionary for locale: ${locale}`, err)
-    const fallback = (locale || "").toLowerCase().startsWith("zh")
-      ? zhCNDict
-      : enDict
-    return i18n.flatten(fallback as any) as any
   }
+
+  // 回退链：当前语言缺失时用 zh-CN，再退 en；均为动态导入，不进首屏
+  const fallbackLocales = loc.startsWith("zh")
+    ? ["zh-CN", "en"]
+    : ["en", "zh-CN"]
+  for (const fb of fallbackLocales) {
+    const fbImporter = entryImporterFor(fb)
+    if (!fbImporter) continue
+    try {
+      const module = await fbImporter()
+      const dictObj = module.default
+      if (dictObj && typeof dictObj === "object") {
+        return i18n.flatten(dictObj as any) as any
+      }
+    } catch (err) {
+      console.error(`Error loading fallback dictionary ${fb}`, err)
+    }
+  }
+  console.warn(`Dictionary not found for locale: ${locale}`)
+  return i18n.flatten(unknownDict as any) as any
 }
 
 // Signals to track current language and dictionary state
