@@ -76,8 +76,18 @@ app.route("/dav", webdavRouter)
 
 // 带内容哈希的构建产物（/assets/*、/static/*）可安全长期强缓存。
 // HTML 入口、/api/*、/dav 等动态路径绝不加该头。
-const IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable"
-const IMMUTABLE_PREFIXES = ["/assets/", "/static/"]
+// 缓存策略唯一来源：EdgeOne/Pages 的 public/_headers 与 scripts/test-asset-cache.mts
+// 都以此为准，不得各自写死字符串。
+//   /assets/*  —— Vite 产物，文件名带内容 hash，可安全一年 immutable。
+//   /static/*  —— monaco/katex/mermaid 等预览库，URL 不带 hash：7 天 + SWR，
+//                 升级后最多 7 天收敛，代价是每周至多一次条件请求（304 极轻）。
+//   index.html —— 浏览器不强缓存，边缘 60s，保证发版后不再拿到旧壳。
+export const HASHED_ASSET_CACHE_CONTROL = "public, max-age=31536000, immutable"
+export const UNHASHED_ASSET_CACHE_CONTROL =
+  "public, max-age=604800, s-maxage=604800, stale-while-revalidate=86400"
+export const HTML_CACHE_CONTROL = "public, max-age=0, s-maxage=60, must-revalidate"
+const HASHED_PREFIXES = ["/assets/"]
+const UNHASHED_PREFIXES = ["/static/"]
 
 /** 解码并折叠 `.` / `..`，避免 `/assets/../index.html` 之类误命中强缓存。 */
 function normalizePathname(pathname: string): string {
@@ -100,15 +110,26 @@ function normalizePathname(pathname: string): string {
 }
 
 /** 是否为可长期强缓存的静态产物路径（导出仅供测试）。 */
-export function isImmutableAssetPath(pathname: string): boolean {
+export function assetCacheControl(pathname: string): string | null {
   const normalized = normalizePathname(pathname)
-  return IMMUTABLE_PREFIXES.some((prefix) => normalized.startsWith(prefix))
+  if (HASHED_PREFIXES.some((prefix) => normalized.startsWith(prefix))) {
+    return HASHED_ASSET_CACHE_CONTROL
+  }
+  if (UNHASHED_PREFIXES.some((prefix) => normalized.startsWith(prefix))) {
+    return UNHASHED_ASSET_CACHE_CONTROL
+  }
+  return null
+}
+
+/** 是否为带内容 hash 的构建产物（导出仅供测试）。 */
+export function isImmutableAssetPath(pathname: string): boolean {
+  return assetCacheControl(pathname) !== null
 }
 
 /** 静态产物响应改写为长缓存（保留状态码、ETag 等原有头部）。 */
-function withImmutableCache(res: Response): Response {
+function withAssetCache(res: Response, cacheControl: string): Response {
   const headers = new Headers(res.headers)
-  headers.set("Cache-Control", IMMUTABLE_CACHE_CONTROL)
+  headers.set("Cache-Control", cacheControl)
   return new Response(res.body, {
     status: res.status,
     statusText: res.statusText,
@@ -122,10 +143,7 @@ async function serveIndexFromResponse(
   res: Response,
 ): Promise<Response> {
   const headers = new Headers(res.headers)
-  headers.set(
-    "Cache-Control",
-    "public, max-age=0, s-maxage=60, must-revalidate",
-  )
+  headers.set("Cache-Control", HTML_CACHE_CONTROL)
   headers.set("Content-Type", "text/html; charset=utf-8")
   if (c.req.method === "HEAD" || res.status !== 200) {
     return new Response(res.body, { status: res.status, headers })
@@ -148,8 +166,9 @@ app.all("*", async (c) => {
       }
       // 静态产物强缓存：仅作用于 ASSETS 实际命中的 /assets/*、/static/*。
       // SPA fallback 与 EdgeOne 内联壳仍走 no-cache。
-      if (isImmutableAssetPath(url.pathname)) {
-        return withImmutableCache(res)
+      const assetCache = assetCacheControl(url.pathname)
+      if (assetCache) {
+        return withAssetCache(res, assetCache)
       }
       return res
     }

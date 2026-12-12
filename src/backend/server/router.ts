@@ -10,7 +10,7 @@ import {
 } from "./auth"
 import { adminRouter } from "./admin"
 import { rawRouter } from "./raw"
-import { publicRouter } from "./public"
+import { publicRouter, cachePolicyGuard } from "./public"
 import { installRouter } from "./install"
 import { mcpRouter } from "./mcp"
 import { debugRouter } from "./debug"
@@ -31,6 +31,11 @@ export function setupRouter(app: Hono) {
       credentials: true,
     }),
   )
+
+  // 缓存策略兜底（跟随 cors 之后挂载，避免影响 OPTIONS 预检）：
+  // 写操作、未声明 Cache-Control 的响应、带凭证的「公共可缓存」响应 → no-store。
+  // 策略常量与归类的唯一来源见 public.ts 顶部的 CACHE_CONTROL_VALUES。
+  app.use("*", cachePolicyGuard)
 
   // API core sub-routing (mounted at /api by the parent)
   app.route("/raw", rawRouter)

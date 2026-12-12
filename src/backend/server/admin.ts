@@ -11,6 +11,10 @@ import {
   checkAllStorages,
   scheduleStorageHealthCheck,
   checkStorageById,
+  MAX_PARALLEL_CHECKS,
+  mapWithLimit,
+  withTimeout,
+  DEFAULT_TIMEOUT_MS,
   StorageHealthResult,
 } from "../internal/op/health"
 import {
@@ -230,7 +234,8 @@ adminRouter.post("/storage/check", async (c) => {
   return c.json({ code: 200, message: "success", data: result })
 })
 
-// POST /api/admin/storage/check_all — probe every storage sequentially.
+// POST /api/admin/storage/check_all — probe every storage with bounded
+// concurrency (MAX_PARALLEL_CHECKS), reusing unexpired cached verdicts.
 adminRouter.post("/storage/check_all", async (c) => {
   const results = await checkAllStorages(c.env, {
     bypass: c.req.query("bypass") === "1",
@@ -238,42 +243,62 @@ adminRouter.post("/storage/check_all", async (c) => {
   return c.json({ code: 200, message: "success", data: results })
 })
 
-// 预热/加载所有启用的存储驱动（逐个容错，坏配置不影响其他存储）。
+/**
+ * 单个存储驱动的装配结果。
+ * error 只在 status === "failed" 时出现（沿用驱动抛出的原始信息）。
+ */
+export interface StorageDriverLoadResult {
+  id: number
+  mount_path: string
+  driver: string
+  status: "ok" | "failed"
+  error?: string
+}
+
+/**
+ * 装配单个存储驱动（驱动初始化：token 刷新、登录等副作用在此完成）。
+ * 只做 getDriver，不列举根目录、不落盘——那是健康检查（health.ts）的职责。
+ * 永不抛出：失败/超时折叠成 status: "failed" 的结果，一个坏配置不影响其他存储。
+ */
+async function loadStorageDriver(
+  storage: any,
+): Promise<StorageDriverLoadResult> {
+  const base = {
+    id: storage.id,
+    mount_path: storage.mount_path,
+    driver: storage.driver,
+  }
+  try {
+    await withTimeout(
+      getDriver(storage.driver, storage),
+      DEFAULT_TIMEOUT_MS,
+      `load_all:${base.mount_path}`,
+    )
+    return { ...base, status: "ok" }
+  } catch (e: any) {
+    return { ...base, status: "failed", error: e?.message || String(e) }
+  }
+}
+
+// 预热/加载所有启用的存储驱动（受控并发 + 逐个容错，坏配置不影响其他存储）。
 // Serverless 下无常驻进程，这里即「装配」：初始化驱动并填充缓存，
 // 之后的请求无需再走首次初始化（token 刷新等副作用在此时完成）。
+// 并发上限复用健康检查的 MAX_PARALLEL_CHECKS：存储多时不再串行排队，
+// loaded/failed 计数与 results 顺序（等于 storages 顺序、跳过 disabled）保持不变。
 adminRouter.post("/storage/load_all", async (c) => {
   const db = await getDb(c.env)
-  const results: any[] = []
-  let loaded = 0
-  let failed = 0
-
-  for (const storage of db.storages || []) {
-    if (storage.disabled) continue
-    try {
-      await getDriver(storage.driver, storage)
-      loaded++
-      results.push({
-        id: storage.id,
-        mount_path: storage.mount_path,
-        driver: storage.driver,
-        status: "ok",
-      })
-    } catch (e: any) {
-      failed++
-      results.push({
-        id: storage.id,
-        mount_path: storage.mount_path,
-        driver: storage.driver,
-        status: "failed",
-        error: e?.message || String(e),
-      })
-    }
-  }
+  const targets: any[] = (db.storages || []).filter((s: any) => !s.disabled)
+  const results = await mapWithLimit(
+    targets,
+    MAX_PARALLEL_CHECKS,
+    loadStorageDriver,
+  )
+  const loaded = results.filter((r) => r.status === "ok").length
 
   return c.json({
     code: 200,
     message: "success",
-    data: { loaded, failed, results },
+    data: { loaded, failed: results.length - loaded, results },
   })
 })
 

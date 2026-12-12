@@ -742,16 +742,31 @@ function readRevisionOnce(backend: StoreBackend): Promise<string | null> {
   return scope.revision
 }
 
-const normalizeDb = (db: any) => {
-  ensureDefaultSettings(db)
+/**
+ * 补默认项 / 迁移旧默认值。补齐后的内容必须落盘后才能把快照当作最新状态使用，
+ * 因此这里等待 saveDb 完成（Workers 在响应返回后会丢弃未完成的 Promise，
+ * fire-and-forget 的落盘等于没落盘）。返回值表示是否已成功写回后端。
+ */
+const normalizeDb = async (
+  db: any,
+): Promise<{ db: any; persisted: boolean }> => {
+  const persisted = await ensureDefaultSettings(db)
   ensureDefaultStorages(db)
   ensureDefaultShares(db)
   ensureDefaultPlugins(db)
-  return db
+  return { db, persisted }
 }
 
-const adoptDb = (db: DbSnapshot, rev: string) => {
-  memoryDb = normalizeDb(db)
+const adoptDb = async (db: DbSnapshot, rev: string) => {
+  const normalized = await normalizeDb(db)
+  memoryDb = normalized.db
+  if (normalized.persisted) {
+    // 补齐项已写回后端：saveDb 同步了新的 cachedSnapshot / cachedRev，
+    // 不能再拿本次读到的旧 rev 覆盖，否则下一次 getDb 会用旧 rev 命中
+    // 缺少补齐项的快照。
+    rebuildSettingsIndex()
+    return memoryDb
+  }
   cachedSnapshot = cloneDb(memoryDb)
   cachedRev = rev
   rebuildSettingsIndex()
@@ -1023,8 +1038,8 @@ const LEGACY_SETTING_MIGRATIONS: Record<string, { from: any[]; to: string }> = {
   },
 }
 
-const ensureDefaultSettings = (db: any) => {
-  if (!db) return
+const ensureDefaultSettings = async (db: any): Promise<boolean> => {
+  if (!db) return false
   if (!Array.isArray(db.settings)) {
     db.settings = []
   }
@@ -1052,9 +1067,10 @@ const ensureDefaultSettings = (db: any) => {
       modified = true
     }
   }
-  if (modified) {
-    saveDb(db).catch(() => {})
-  }
+  if (!modified) return false
+  // 补齐 / 迁移必须落盘后才算生效；saveDb 内部记录失败原因，这里只回报结果。
+  const saved = await saveDb(db)
+  return saved.ok
 }
 
 const ensureDefaultStorages = (db: any) => {
@@ -1097,10 +1113,10 @@ export const getDb = async (envCtx?: any) => {
         if (snapshot.rev === KV_LEGACY_REV) {
           // 旧布局是单键整对象：读一次即转换为行级键，避免继续整库覆盖写
           const newRev = await backend.write(null, snapshot.db)
-          return adoptDb(snapshot.db, newRev)
+          return await adoptDb(snapshot.db, newRev)
         }
         lastReadError = null
-        return adoptDb(snapshot.db, snapshot.rev)
+        return await adoptDb(snapshot.db, snapshot.rev)
       }
       // 低模式空库：记住 rev，避免每次 getDb 都走一次 read()。
       // 行级/表级布局不能这样做：内存里的默认值还没有落盘。
@@ -1128,7 +1144,7 @@ export const getDb = async (envCtx?: any) => {
     process.env.DATABASE_JSON
   ) {
     try {
-      memoryDb = normalizeDb(JSON.parse(process.env.DATABASE_JSON))
+      memoryDb = (await normalizeDb(JSON.parse(process.env.DATABASE_JSON))).db
       rebuildSettingsIndex()
       return memoryDb
     } catch (err) {
@@ -1137,7 +1153,7 @@ export const getDb = async (envCtx?: any) => {
   }
 
   // Priority 3: In-Memory DB
-  memoryDb = normalizeDb(JSON.parse(JSON.stringify(defaultDb)))
+  memoryDb = (await normalizeDb(JSON.parse(JSON.stringify(defaultDb)))).db
   rebuildSettingsIndex()
   return memoryDb
 }
@@ -1181,7 +1197,7 @@ async function importFromKv(backend: StoreBackend, envCtx?: any) {
     console.log(
       `[DB] Imported existing KV data into D1 (${snapshot.db.storages?.length || 0} storages)`,
     )
-    return adoptDb(snapshot.db, rev)
+    return await adoptDb(snapshot.db, rev)
   } catch (err) {
     console.error("[DB] KV → D1 import failed:", err)
     return null

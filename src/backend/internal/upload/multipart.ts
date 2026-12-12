@@ -452,7 +452,10 @@ export async function completeMultipartUpload(
       session.storage.driver,
       session.storage,
       session.driver,
-    ).catch(() => undefined)
+    ).catch((e) => {
+      console.warn("[storage] 驱动状态落盘失败:", e)
+      return undefined
+    })
   }
 
   const view = toView(session)

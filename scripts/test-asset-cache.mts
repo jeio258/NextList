@@ -3,9 +3,16 @@
 // Run: npx tsx --test scripts/test-asset-cache.mts
 import test from "node:test"
 import assert from "node:assert/strict"
-import app, { isImmutableAssetPath } from "../src/backend/index"
+import app, {
+  assetCacheControl,
+  HASHED_ASSET_CACHE_CONTROL,
+  UNHASHED_ASSET_CACHE_CONTROL,
+  HTML_CACHE_CONTROL,
+} from "../src/backend/index"
 
-const IMMUTABLE = "public, max-age=31536000, immutable"
+const IMMUTABLE = HASHED_ASSET_CACHE_CONTROL
+const STATIC_ASSET = UNHASHED_ASSET_CACHE_CONTROL
+const INDEX_HTML_CACHE = HTML_CACHE_CONTROL
 const INDEX_HTML =
   '<!doctype html><html><head><title>Loading...</title></head><body><div id="root"></div></body></html>'
 
@@ -68,10 +75,10 @@ test("/assets/x.js 返回 immutable 长缓存", async () => {
   assert.equal(await res.text(), "/* built asset */")
 })
 
-test("/static/* 返回 immutable 长缓存", async () => {
+test("/static/* 无内容 hash，返回 7 天缓存 + SWR（不再 immutable）", async () => {
   const res = await request("/static/monaco-editor/loader.js")
   assert.equal(res.status, 200)
-  assert.equal(res.headers.get("cache-control"), IMMUTABLE)
+  assert.equal(res.headers.get("cache-control"), STATIC_ASSET)
 })
 
 test("/assets/* 带查询串与 HEAD 请求同样长缓存", async () => {
@@ -85,21 +92,21 @@ test("/assets/* 带查询串与 HEAD 请求同样长缓存", async () => {
 test("/index.html 保持 no-cache，不被长缓存误伤", async () => {
   const res = await request("/index.html")
   assert.equal(res.status, 200)
-  assert.equal(res.headers.get("cache-control"), "no-cache, must-revalidate")
+  assert.equal(res.headers.get("cache-control"), INDEX_HTML_CACHE)
   assert.match(res.headers.get("content-type") ?? "", /text\/html/)
 })
 
 test("/ 保持 no-cache", async () => {
   const res = await request("/")
   assert.equal(res.status, 200)
-  assert.equal(res.headers.get("cache-control"), "no-cache, must-revalidate")
+  assert.equal(res.headers.get("cache-control"), INDEX_HTML_CACHE)
 })
 
 test("SPA fallback 返回的 index.html 保持 no-cache", async () => {
   const { env } = createAssetsEnv()
   const res = await request("/@manage/storage", {}, env)
   assert.equal(res.status, 200)
-  assert.equal(res.headers.get("cache-control"), "no-cache, must-revalidate")
+  assert.equal(res.headers.get("cache-control"), INDEX_HTML_CACHE)
   assert.match(await res.text(), /<div id="root"><\/div>/)
 })
 
@@ -108,7 +115,7 @@ test("未命中的 /assets/* 走 SPA fallback，不被打上 immutable", async (
   const { env } = createAssetsEnv({ missing: ["/assets/missing-hash.js"] })
   const res = await request("/assets/missing-hash.js", {}, env)
   assert.equal(res.status, 200)
-  assert.equal(res.headers.get("cache-control"), "no-cache, must-revalidate")
+  assert.equal(res.headers.get("cache-control"), INDEX_HTML_CACHE)
 })
 
 test("/api/* 不添加 immutable", async () => {
@@ -122,14 +129,14 @@ test("/dav 不添加 immutable", async () => {
   assert.notEqual(res.headers.get("cache-control"), IMMUTABLE)
 })
 
-test("isImmutableAssetPath 只命中 /assets/ 与 /static/", () => {
+test("assetCacheControl 按前缀区分缓存层级（hash 产物 / 无 hash 预览库）", () => {
   for (const pathname of [
     "/assets/index-abc123.js",
     "/assets/nested/chunk.css",
     "/static/monaco-editor/loader.js",
     "/static/katex/katex.min.css",
   ]) {
-    assert.equal(isImmutableAssetPath(pathname), true, pathname)
+    assert.equal(assetCacheControl(pathname), pathname.startsWith("/assets/") ? IMMUTABLE : STATIC_ASSET, pathname)
   }
   for (const pathname of [
     "/",
@@ -148,6 +155,6 @@ test("isImmutableAssetPath 只命中 /assets/ 与 /static/", () => {
     "/assets/./../../index.html",
     "/ASSETS/index.js",
   ]) {
-    assert.equal(isImmutableAssetPath(pathname), false, pathname)
+    assert.equal(assetCacheControl(pathname), null, pathname)
   }
 })

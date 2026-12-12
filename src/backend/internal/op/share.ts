@@ -71,9 +71,10 @@ export async function resolveShare(
     return { ok: false, error: "share is empty" }
   }
 
-  // Count this access
+  // Count this access: 访问计数必须落盘后才返回，否则 Workers 会在响应后
+  // 丢弃未完成的写入，分享的 max_accessed / accessed 永远不生效。
   share.accessed = (share.accessed || 0) + 1
-  saveDb(db, envCtx).catch(() => {})
+  await saveDb(db, envCtx)
 
   // Multi-file share root → virtual list
   if (share.files.length > 1 && rest.length === 0) {

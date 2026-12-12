@@ -3,6 +3,7 @@ import { resolvePath } from "../internal/model/db"
 import { parseRangeHeader } from "../internal/stream/stream"
 import { getDriver, flushPendingDriverState } from "../internal/op/storage"
 import { resolveShare } from "../internal/op/share"
+import { setCacheHeaders, withCacheHeaders } from "./public"
 
 let fsPromises: any = null
 let createReadStream: any = null
@@ -22,7 +23,20 @@ async function initNodeModules() {
 
 export const rawRouter = new Hono()
 
+// ============================================================================
+// 缓存策略：字节流一律 no-store
+// ============================================================================
+// raw 是全网唯一「吐字节」的路由（/d、/p、/sd、/raw），也是唯一返回重定向的：
+// 1. 同一 URL 的内容可被覆写（无 ETag/Last-Modified 验证器），Range 分段响应
+//    （206）本身就不可缓存，故不能给新鲜期；
+// 2. /sd 分享下载需通过分享密码，把内容缓存到共享边缘等于绕过后续的密码撤销；
+// 3. 直接链接分支是 302 跳转到驱动现签的临时 URL，一旦被缓存就会把过期签名
+//    反复发给下一位访问者（下载全部 403）。
+// 唯一例外：远程驱动代理回源时，上游对象存储自己声明的 Cache-Control 原样透传
+// （那是上游对象存储的缓存授权，不是本站自行缓存的理由），未声明时回到 no-store。
+
 rawRouter.get("/*", async (c) => {
+  setCacheHeaders(c, "no-store")
   await initNodeModules()
 
   const isProxy =
@@ -110,7 +124,9 @@ rawRouter.get("/*", async (c) => {
             )
             if (streamed) {
               streamed.headers.set("Access-Control-Allow-Origin", "*")
-              return streamed
+              // 绑定式存储（R2）直出 Response：驱动未声明 Cache-Control 时回落到
+              // no-store，声明了则尊重驱动。
+              return withCacheHeaders(streamed, "no-store", true)
             }
           }
 
@@ -284,7 +300,8 @@ rawRouter.get("/*", async (c) => {
                 upstreamRes.headers.get("accept-ranges") || "bytes",
               )
 
-              // Forward caching headers
+              // Forward caching headers. 上游未声明 Cache-Control 时保留入口处的
+              // no-store（不回落到启发式缓存）。
               const etag = upstreamRes.headers.get("etag")
               if (etag) c.header("ETag", etag)
               const lastModified = upstreamRes.headers.get("last-modified")

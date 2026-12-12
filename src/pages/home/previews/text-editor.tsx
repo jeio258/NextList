@@ -1,6 +1,7 @@
 import { Button, useColorMode, VStack } from "@hope-ui/solid"
 import { createEffect, createMemo, createSignal, on, Show } from "solid-js"
-import { EncodingSelect, MaybeLoading } from "~/components"
+import { MaybeLoading } from "~/components"
+import { EncodingSelect } from "~/components/EncodingSelect"
 import { MonacoEditorLoader } from "~/components/MonacoEditor"
 import { useFetch, useFetchText, useParseText, useRouter, useT } from "~/hooks"
 import { objStore, userCan } from "~/store"

@@ -13,5 +13,6 @@ export * from "./ModalTwoInput"
 export * from "./Base"
 export * from "./Paginator"
 export * from "./icons"
-export * from "./EncodingSelect"
+// EncodingSelect 不在 barrel 导出：它顶层 import chardet（gzip ~22 KB），
+// 经 barrel 会被首屏 eager 图吸收；使用方请直接 import "~/components/EncodingSelect"。
 export * from "./SelectOptions"

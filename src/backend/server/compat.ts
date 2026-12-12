@@ -181,9 +181,9 @@ export function registerCompatRoutes(adminRouter: Hono) {
       try {
         const ctx = (c as any).executionCtx
         if (ctx?.waitUntil) {
-          ctx.waitUntil(checkAllStorages(c.env).catch(() => {}))
+          ctx.waitUntil(checkAllStorages(c.env).catch((e) => console.warn("[health] checkAllStorages 后台探测失败:", e)))
         } else {
-          void checkAllStorages(c.env).catch(() => {})
+          void checkAllStorages(c.env).catch((e) => console.warn("[health] checkAllStorages 后台探测失败:", e))
         }
       } catch {
         // status probing is best-effort; never break the import response

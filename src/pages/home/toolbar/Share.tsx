@@ -280,11 +280,11 @@ export const Share = () => {
                 loading={okLoading()}
                 onClick={async () => {
                   const resp = await ok()
-                  handleResp(resp, (data) => {
+                  handleResp(resp, async (data) => {
                     const templateData = makeTemplateData(data, {
                       site_title: getSetting("site_title"),
                     })
-                    const msg = matchTemplate(
+                    const msg = await matchTemplate(
                       getSetting("share_summary_content"),
                       templateData,
                     )

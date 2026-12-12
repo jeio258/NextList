@@ -1,6 +1,112 @@
 import { Hono } from "hono"
+import type { Context } from "hono"
 import { getDb } from "../internal/model/db"
 import { isInstallRequired } from "./install"
+
+// ============================================================================
+// 统一缓存策略（全站唯一来源）
+// ============================================================================
+// 本文件的 Cache-Control 常量是**唯一**来源：fs.ts / raw.ts 只引用 cacheHeaders()
+// 与 setCacheHeaders()，handler 内不得再散写缓存字符串；未分类的路由由
+// router.ts 挂载的 cachePolicyGuard 兜底为 no-store。
+//
+// 为什么放在 public.ts：它是三个可改文件里唯一「语义上就是公共读」的模块，
+// 且 fs.ts / raw.ts 都能单向 import 它而不产生循环（router.ts 若作为宿主机
+// 就会被 fs.ts/raw.ts 反向引用，形成环）。
+//
+// 分类铁律：
+// - 共享缓存（CDN / 反向代理 / 边缘节点）会把缓存下来的响应原样发给**下一位**
+//   访问者。因此只有「响应体与请求者身份、密码校验结果、会话状态完全无关」的
+//   读接口才允许 public；其余一切（鉴权读、个人数据、按请求密码判权的读、
+//   内容会被覆盖的字节流、签名直链跳转、写操作）必须 no-store。
+// - Vary：CORS 中间件（router.ts 的 cors({ origin })）已对所有 /api 响应追加
+//   `Vary: Origin`，因此公共缓存天然按 Origin 分键，本层无需重复声明；
+//   而 Vary 到 Cookie/Authorization 会让每个会话独立成一条缓存条目，既拿不到
+//   命中率、又不提供额外安全（本层 public 分类的响应体本身不随凭证变化）。
+
+export type CacheKind =
+  /** 公共读：与登录态无关，边缘可复用 + 后台重验证 */
+  | "public"
+  /** 公共读（进程内常量/几乎不变的清单）：可长期缓存 */
+  | "public-immutable"
+  /** 鉴权读 / 个人数据 / 非幂等读 / 写操作 / 文件字节流：绝不缓存 */
+  | "no-store"
+
+const CACHE_CONTROL_VALUES: Record<CacheKind, string> = {
+  // 浏览器每次重验证（max-age=0），边缘 60s 内直接命中，之后 stale 期间后台刷新。
+  public:
+    "public, max-age=0, s-maxage=60, stale-while-revalidate=600, stale-if-error=86400",
+  "public-immutable":
+    "public, max-age=3600, s-maxage=86400, stale-while-revalidate=604800, stale-if-error=604800",
+  "no-store": "no-store",
+}
+
+/** 策略对应的 Cache-Control 值（唯一源头）。 */
+export function cacheControlValue(kind: CacheKind): string {
+  return CACHE_CONTROL_VALUES[kind]
+}
+
+/** 可直接交给 c.json(obj, status, cacheHeaders(kind)) / c.text(...) / c.body(...)。 */
+export function cacheHeaders(kind: CacheKind): Record<string, string> {
+  return { "Cache-Control": cacheControlValue(kind) }
+}
+
+/** 流式响应 / 重定向等无法传 headers 参数的返回路径：把策略写到上下文。 */
+export function setCacheHeaders(c: Context, kind: CacheKind): void {
+  c.header("Cache-Control", cacheControlValue(kind))
+}
+
+/**
+ * 给第三方（驱动 / 上游 fetch）返回的 Response 套策略。
+ * keepExisting 为 true 时尊重对方已声明的 Cache-Control（上游对象存储的授权），
+ * 仅在对方未声明时回退到 kind。
+ */
+export function withCacheHeaders(
+  res: Response,
+  kind: CacheKind,
+  keepExisting = false,
+): Response {
+  if (keepExisting && res.headers.has("Cache-Control")) return res
+  const headers = new Headers(res.headers)
+  headers.set("Cache-Control", cacheControlValue(kind))
+  return new Response(res.body, {
+    status: res.status,
+    statusText: res.statusText,
+    headers,
+  })
+}
+
+/** 响应是否声明了「可进入共享缓存」。用于兜底中间件的污染判定。 */
+export function isSharedCacheable(cacheControl: string | null): boolean {
+  return !!cacheControl && /\bpublic\b|s-maxage/i.test(cacheControl)
+}
+
+/**
+ * 兜底中间件（由 router.ts 在所有 API 路由之前挂载）：
+ * 1. 写操作（非 GET/HEAD）一律 no-store；
+ * 2. 未声明 Cache-Control 的响应一律 no-store（新增路由忘记归类时默认不缓存）；
+ * 3. 声明为共享可缓存、却携带 Set-Cookie（会话凭证）的响应降级为 no-store，
+ *    避免凭证随缓存响应发给下一位访问者。
+ */
+export async function cachePolicyGuard(
+  c: Context,
+  next: () => Promise<void>,
+): Promise<void> {
+  await next()
+  const res = c.res
+  const isRead = c.req.method === "GET" || c.req.method === "HEAD"
+  const cacheControl = res.headers.get("Cache-Control")
+  const mustNotCache =
+    !isRead ||
+    !cacheControl ||
+    (isSharedCacheable(cacheControl) && res.headers.has("Set-Cookie"))
+  if (!mustNotCache) return
+  if (cacheControl === CACHE_CONTROL_VALUES["no-store"]) return
+  // 注意：不能用 `c.res = new Response(...)` —— Hono 的 res setter 会用旧响应的
+  // headers 覆盖新响应（想覆盖 Cache-Control 反而会被恢复）。c.header() 在响应已
+  // 定型后会先复制一份可写 headers，能真正覆盖，且流式 body 不会被消费。
+  c.header("Cache-Control", cacheControlValue("no-store"))
+}
 
 export const publicRouter = new Hono()
 
@@ -159,76 +265,107 @@ const isGuestEnabled = (db: any): boolean => {
   return !!guest && !guest.disabled
 }
 
+// 公共读：站点设置（白名单键），与请求者身份无关 → 边缘可缓存。
 publicRouter.get("/settings", async (c) => {
   const db = await getDb(c.env)
-  return c.json({
-    code: 200,
-    message: "success",
-    data: buildSettings(db),
-  })
+  return c.json(
+    {
+      code: 200,
+      message: "success",
+      data: buildSettings(db),
+    },
+    200,
+    cacheHeaders("public"),
+  )
 })
 
 // GET /api/public/bootstrap — 首屏聚合：{ settings, guest, install_required }。
 // 前端启动只打这一次，替代原来的 /public/settings + /public/guest + /install/status。
+// 公共读：content 只由「站点级配置」组成（设置白名单 / guest 开关 / 安装态），
+// 不随 Cookie、Authorization、会话变化 → 可公共缓存 60s。
 publicRouter.get("/bootstrap", async (c) => {
   const db = await getDb(c.env)
-  return c.json({
-    code: 200,
-    message: "success",
-    data: {
-      settings: buildSettings(db),
-      guest: isGuestEnabled(db),
-      install_required: await isInstallRequired(c.env),
+  return c.json(
+    {
+      code: 200,
+      message: "success",
+      data: {
+        settings: buildSettings(db),
+        guest: isGuestEnabled(db),
+        install_required: await isInstallRequired(c.env),
+      },
     },
-  })
+    200,
+    cacheHeaders("public"),
+  )
 })
 
 // GET /api/public/guest — whether anonymous (guest) browsing is currently
 // allowed. The frontend uses this to decide between rendering the home page
 // as a guest and redirecting unauthenticated visitors to the login page.
+// 公共读：访客开关（站点级配置）→ 可公共缓存。
 publicRouter.get("/guest", async (c) => {
   const db = await getDb(c.env)
-  return c.json({
-    code: 200,
-    message: "success",
-    data: { enabled: isGuestEnabled(db) },
-  })
+  return c.json(
+    {
+      code: 200,
+      message: "success",
+      data: { enabled: isGuestEnabled(db) },
+    },
+    200,
+    cacheHeaders("public"),
+  )
 })
 
+// 公共读（常量）：编译期固定清单，可长期缓存。
 publicRouter.get("/archive_extensions", (c) => {
-  return c.json({
-    code: 200,
-    message: "success",
-    data: [
-      "zip",
-      "rar",
-      "7z",
-      "tar",
-      "gz",
-      "bz2",
-      "xz",
-      "tar.gz",
-      "tar.bz2",
-      "tar.xz",
-    ],
-  })
+  return c.json(
+    {
+      code: 200,
+      message: "success",
+      data: [
+        "zip",
+        "rar",
+        "7z",
+        "tar",
+        "gz",
+        "bz2",
+        "xz",
+        "tar.gz",
+        "tar.bz2",
+        "tar.xz",
+      ],
+    },
+    200,
+    cacheHeaders("public-immutable"),
+  )
 })
 
+// 公共读（常量）：Serverless 环境恒为空清单，可长期缓存。
 publicRouter.get("/offline_download_tools", (c) => {
-  return c.json({
-    code: 200,
-    message: "success",
-    data: [], // Serverless environment: no background download tools
-  })
+  return c.json(
+    {
+      code: 200,
+      message: "success",
+      data: [], // Serverless environment: no background download tools
+    },
+    200,
+    cacheHeaders("public-immutable"),
+  )
 })
 
+// 公共读：已启用插件清单（站点级配置，插件开关低频变更）→ 可公共缓存。
 publicRouter.get("/plugins", async (c) => {
   const db = await getDb(c.env)
   const plugins = db.plugins || []
   const activePlugins = plugins.filter((p: any) => p.enabled)
-  return c.json({
-    code: 200,
-    message: "success",
-    data: activePlugins,
-  })
+  return c.json(
+    {
+      code: 200,
+      message: "success",
+      data: activePlugins,
+    },
+    200,
+    cacheHeaders("public"),
+  )
 })

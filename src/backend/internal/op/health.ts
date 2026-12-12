@@ -37,7 +37,7 @@ export interface StorageHealthResult {
   expires_at?: string
 }
 
-const DEFAULT_TIMEOUT_MS = 15_000
+export const DEFAULT_TIMEOUT_MS = 15_000
 /** 探测结果复用窗口；到期后下一次请求会重新探测 */
 export const DEFAULT_TTL_MS = 60_000
 /** check_all 的并发上限：足够快，又不会让恶意/挂起的端点拖垮请求 */
@@ -57,7 +57,7 @@ export interface HealthCheckOptions {
 }
 
 /** Reject slow drivers so a hanging endpoint cannot stall admin requests. */
-function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
+export function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(
       () => reject(new Error(`${what} timed out after ${ms}ms`)),
@@ -274,7 +274,7 @@ async function probeStorageRow(
 }
 
 /** 并发执行但不得超过 limit，结果按输入顺序返回 */
-async function mapWithLimit<T, R>(
+export async function mapWithLimit<T, R>(
   items: readonly T[],
   limit: number,
   fn: (item: T) => Promise<R>,

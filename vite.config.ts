@@ -40,7 +40,10 @@ export default defineConfig({
               dest: "static/katex",
             },
             {
-              src: "node_modules/katex/dist/fonts/*",
+              // katex.min.css 的 @font-face src 顺序为 woff2 → woff → ttf，
+              // 构建目标（chrome105/safari16.4/edge105/firefox106）全部支持 woff2，
+              // 后两种格式永远不会被目标浏览器下载，仅白占 dist 体积。
+              src: "node_modules/katex/dist/fonts/*.woff2",
               dest: "static/katex/fonts",
             },
             {
@@ -77,6 +80,32 @@ export default defineConfig({
     ],
     // 同上：插件曾把 CSS 目标压到 chrome61（rgba 降级），保留以保持产物不变
     cssTarget: "chrome61",
+    // 首屏共享 chunk 拆成「第三方 / 应用」两层，只为缓存友好：
+    // 拆分前 store-*.js（485.88 kB / gzip 147.91 kB）同时装着 solid + hope-ui +
+    // handlebars + axios 与应用 store，任何 src 改动都会让整块 147 kB(gzip) 失效；
+    // 拆分后 vendor-* 的 hash 只随依赖变化，纯应用改动只重新下载 store/index 等小 chunk。
+    // 分组只覆盖首屏 eager 图内的依赖（逐个核对过 sourcemap），不会把
+    // Markdown/artplayer/pdf 等懒加载依赖拉进首屏。
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: "vendor-solid",
+              test: /[\\/]node_modules[\\/](solid-js|@solidjs[\\/]|@hope-ui[\\/]|@stitches[\\/]|@floating-ui[\\/]|@solid-primitives[\\/](storage|utils|refs|transition-group)|solid-transition-group[\\/]|focus-trap[\\/]|tabbable[\\/]|scroll-lock[\\/])/,
+              priority: 30,
+            },
+            {
+              name: "vendor-util",
+              test: /[\\/]node_modules[\\/](axios|lodash\.merge|sha256|convert-hex|convert-string|copy-to-clipboard|toggle-selection|mitt|typescript-natural-sort)[\\/]/,
+              priority: 20,
+            },
+            // handlebars + source-map 只有分享模板渲染用到（utils/str.ts 内动态 import），
+            // 不能被强制归入首屏 vendor 分组，否则 codeSplitting 会把它们重新拉回 eager 图。
+          ],
+        },
+      },
+    },
   },
   server: {
     host: "0.0.0.0",

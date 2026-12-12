@@ -1,6 +1,40 @@
+# 缓存策略（Cloudflare Pages / Workers Assets 的 _headers 规则）
+#
+# /assets/*   —— Vite 产出，文件名带内容 hash，一年强缓存是安全的。
+# /static/*   —— 预览库静态资源（monaco-editor / katex / mermaid / libheif /
+#                libass-wasm），URL 不带 hash，见下方“已知风险”。
+# 其余无 hash 的公共文件（/images /plugins /streamer /logo.png /favicon.png
+# /manifest.json）此前没有规则，每次导航都会重新下载；给短缓存 + 强制重验证。
+#
+# /static/* 的文件名不带内容 hash，因此不按 immutable 缓存：7 天 + SWR，
+# 升级后最多 7 天收敛。策略值以 src/backend/index.ts 的导出常量为准。
+
 /assets/*
   Cache-Control: public, max-age=31536000, immutable
+
 /static/*
-  Cache-Control: public, max-age=31536000, immutable
+  Cache-Control: public, max-age=604800, s-maxage=604800, stale-while-revalidate=86400
+
+/images/*
+  Cache-Control: public, max-age=86400, must-revalidate
+
+/plugins/*
+  Cache-Control: public, max-age=3600, must-revalidate
+
+/streamer/*
+  Cache-Control: public, max-age=3600, must-revalidate
+
+/logo.png
+  Cache-Control: public, max-age=3600, must-revalidate
+
+/favicon.png
+  Cache-Control: public, max-age=3600, must-revalidate
+
+/manifest.json
+  Cache-Control: public, max-age=3600, must-revalidate
+
+/
+  Cache-Control: no-cache, must-revalidate
+
 /index.html
   Cache-Control: no-cache, must-revalidate

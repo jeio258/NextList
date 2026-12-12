@@ -143,11 +143,11 @@ export function ShareListItem(props: ShareProps) {
         <HStack spacing="$2">
           <Button
             colorScheme="primary"
-            onClick={() => {
+            onClick={async () => {
               const templateData = makeTemplateData(props.share, {
                 site_title: getSetting("site_title"),
               })
-              const msg = matchTemplate(
+              const msg = await matchTemplate(
                 getSetting("share_summary_content"),
                 templateData,
               )

@@ -19,6 +19,7 @@ import { resolveShare } from "../internal/op/share"
 import { getDb } from "../internal/model/db"
 import { logOp } from "../internal/model/oplog"
 import { getUserFromContext } from "./middlewares"
+import { setCacheHeaders } from "./public"
 import { normPath } from "../compat/openlist"
 import {
   MAX_CHUNK_SIZE,
@@ -106,8 +107,24 @@ async function metaPasswordError(
   return null
 }
 
+// ============================================================================
+// 缓存策略：fs 下所有读接口一律 no-store（个人/鉴权读）
+// ============================================================================
+// 为什么目录列表、文件元信息不能进边缘缓存（即使看起来是「公共读」）：
+// 1. OpenList 兼容层把读接口定义为 POST（fs/list、fs/get、fs/dirs、fs/search、
+//    fs/other），HTTP 共享缓存本身不会缓存 POST 响应，标 s-maxage 只是一句空话；
+// 2. 同一路径的可读性随请求携带的 password 变化：meta 目录密码（上述 POST body）
+//    与分享密码（/@s/... 的 pwd）都是**逐请求**求值的，把结果按 URL 缓存意味着
+//    管理员新加目录密码 / 分享过期后，缓存仍会把旧内容发给下一位访问者；
+// 3. fs/get 返回的 raw_url 是驱动现签的带过期时间的直链，缓存即失效链；
+// 4. 列表/元信息随写操作即时变化（storage.ts 已有进程内列表缓存做驱动级聚合，
+//    跨实例/跨边缘复用就是数据不一致）。
+// 以后若要拿到目录列表的边缘缓存，必须同时满足：新增 GET 语义 + 写入/改密码时
+// 的主动失效（purge），后者本仓库尚无能力，故不在此引入。
+
 // GET sub-directories of a path (used by FolderTree in metas/storages editors)
 fsRouter.post("/dirs", async (c) => {
+  setCacheHeaders(c, "no-store")
   const body = await c.req.json().catch(() => ({}))
   const reqPath = body.path || "/"
   try {
@@ -174,6 +191,7 @@ fsRouter.post("/dirs", async (c) => {
 })
 
 fsRouter.post("/list", async (c) => {
+  setCacheHeaders(c, "no-store")
   const body = await c.req.json().catch(() => ({}))
   const reqPath = body.path || "/"
 
@@ -317,6 +335,7 @@ fsRouter.post("/list", async (c) => {
 })
 
 fsRouter.post("/get", async (c) => {
+  setCacheHeaders(c, "no-store")
   const body = await c.req.json().catch(() => ({}))
   const reqPath = body.path || "/"
   try {
@@ -652,6 +671,7 @@ fsRouter.post("/remove_empty_directory", async (c) => {
 // Traversal search — frontend folder/Search.tsx
 // body: { parent, keywords, password, scope (0=all,1=folder,2=file), page, per_page }
 fsRouter.post("/search", async (c) => {
+  setCacheHeaders(c, "no-store")
   const body = await c.req.json().catch(() => ({}))
   const parent = body.parent || "/"
   const keywords = body.keywords || ""
@@ -691,6 +711,7 @@ fsRouter.post("/search", async (c) => {
 // Driver-specific extended operations — frontend previews/aliyun_video.tsx
 // body: { path, password, method, ...params }
 fsRouter.post("/other", async (c) => {
+  setCacheHeaders(c, "no-store")
   const body = await c.req.json().catch(() => ({}))
   const reqPath = body.path || "/"
   const method = body.method || ""
@@ -814,7 +835,9 @@ fsRouter.put("/multipart/chunk", async (c) => {
 })
 
 // GET /fs/multipart/status?upload_id= — 已收分片列表（断点续传）
+// 个人数据：上传会话归属于当前用户 + 已收分片清单，绝不缓存。
 fsRouter.get("/multipart/status", async (c) => {
+  setCacheHeaders(c, "no-store")
   try {
     const user = await getUserFromContext(c).catch(() => null)
     const data = await getMultipartStatus({

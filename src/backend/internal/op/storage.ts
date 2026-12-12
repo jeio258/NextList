@@ -74,9 +74,9 @@ import { DriverBaiduPhoto } from "../../drivers/baidu_photo/driver"
 import { DriverHalalCloudOpen } from "../../drivers/halalcloud_open/driver"
 import { DriverIpfs } from "../../drivers/ipfs_api/driver"
 import { MegaDriver } from "../../drivers/mega/driver"
-import { MoPanDriver, normalizeMoPanAddition } from "../../drivers/mopan/driver"
+import { MoPanDriver } from "../../drivers/mopan/driver"
 import { DriverOpenlist } from "../../drivers/openlist/driver"
-import { S3Driver, normalizeS3Addition } from "../../drivers/s3/driver"
+import { S3Driver } from "../../drivers/s3/driver"
 import {
   WeiyunDriver,
   normalizeWeiyunAddition,
@@ -104,36 +104,74 @@ async function getLocalDriver(): Promise<StorageDriver> {
 
 const driverCache = new Map<string, StorageDriver>()
 
-/** Persist a set of addition fields back into the storage config in the DB. */
-async function persistAdditionFields(
+/**
+ * 驱动状态落盘（cookie / access_token / refresh_token / api_key / root_folder_id…）。
+ *
+ * 驱动在请求内刷新凭据后必须把新值写回 DB，否则下一次冷启动仍用旧值。
+ * Workers 在响应返回后会丢弃没跑完的 Promise，所以「发起了写入」不等于「写成功」：
+ * 这里把每次写入登记到按存储串行的队列，由 flushPendingDriverState 在存储操作
+ * 返回前 await（有 executionCtx 时交给 waitUntil 保活）。驱动回调是否 await 返回值
+ * 都不影响结果，同步回调也不再有 fire-and-forget 的丢写风险。
+ */
+const pendingDriverStateWrites = new Map<string, Promise<void>>()
+
+function persistDriverState(
   storageConfig: any,
   fields: Record<string, any>,
+  normalizeAddition?: (addition: any) => any,
 ): Promise<void> {
-  const storageId = storageConfig?.id
-  if (!storageId) return
-  try {
-    const db = await getDb()
-    const st = (db.storages || []).find(
-      (s: any) => String(s.id) === String(storageId),
-    )
-    if (!st) return
-    const stAddition =
-      typeof st.addition === "string"
-        ? JSON.parse(st.addition || "{}")
-        : st.addition || {}
-    for (const [key, value] of Object.entries(fields)) {
-      if (value !== undefined && value !== null) {
-        stAddition[key] = value
-      }
-    }
-    st.addition = JSON.stringify(stAddition)
-    if (String(storageConfig.id) === String(storageId)) {
-      storageConfig.addition = st.addition
-    }
-    await saveDb(db)
-  } catch (e) {
-    console.warn("[storage] failed to persist driver state:", e)
+  const rawId = storageConfig?.id
+  if (rawId === undefined || rawId === null || rawId === "") {
+    // 无 id 的临时配置（未入库）无需落盘
+    return Promise.resolve()
   }
+  const storageId = String(rawId)
+
+  const write = async (): Promise<void> => {
+    try {
+      const db = await getDb()
+      const st = (db.storages || []).find(
+        (s: any) => String(s.id) === storageId,
+      )
+      if (!st) return
+      const stAddition =
+        typeof st.addition === "string"
+          ? JSON.parse(st.addition || "{}")
+          : st.addition || {}
+      for (const [key, value] of Object.entries(fields)) {
+        if (value !== undefined && value !== null) {
+          stAddition[key] = value
+        }
+      }
+      st.addition = JSON.stringify(
+        normalizeAddition ? normalizeAddition(stAddition) : stAddition,
+      )
+      storageConfig.addition = st.addition
+      const saved = await saveDb(db)
+      if (!saved.ok) {
+        console.warn(
+          `[storage] failed to persist driver state for storage ${storageId}:`,
+          saved.error,
+        )
+      }
+    } catch (e) {
+      // 落盘失败不影响业务请求，但必须留痕（以下调用方的响应不依赖这里）
+      console.warn(
+        `[storage] failed to persist driver state for storage ${storageId}:`,
+        e,
+      )
+    }
+  }
+
+  const previous = pendingDriverStateWrites.get(storageId)
+  const task = (previous ?? Promise.resolve())
+    .catch((e) => {
+      // 前一次写入失败只记录，不阻断后一次
+      console.warn("[storage] previous driver state write failed:", e)
+    })
+    .then(write)
+  pendingDriverStateWrites.set(storageId, task)
+  return task
 }
 
 /** Persister for drivers whose callback is (accessToken, refreshToken). */
@@ -141,7 +179,7 @@ function makeTokenPersister(
   storageConfig: any,
 ): (accessToken: string, refreshToken: string) => Promise<void> {
   return async (accessToken: string, refreshToken: string) => {
-    await persistAdditionFields(storageConfig, {
+    await persistDriverState(storageConfig, {
       access_token: accessToken,
       refresh_token: refreshToken,
     })
@@ -158,7 +196,7 @@ function makeTokenObjectPersister(
     for (const key of keys || Object.keys(tokens || {})) {
       if (tokens && tokens[key] !== undefined) fields[key] = tokens[key]
     }
-    await persistAdditionFields(storageConfig, fields)
+    await persistDriverState(storageConfig, fields)
   }
 }
 
@@ -167,7 +205,7 @@ function makeCookiePersister(
   storageConfig: any,
 ): (cookie: string) => void | Promise<void> {
   return async (cookie: string) => {
-    await persistAdditionFields(storageConfig, { cookie })
+    await persistDriverState(storageConfig, { cookie })
   }
 }
 
@@ -176,14 +214,20 @@ function makeCredentialsPersister(
   storageConfig: any,
 ): (apiKey: string, userId: string) => void | Promise<void> {
   return async (apiKey: string, userId: string) => {
-    await persistAdditionFields(storageConfig, {
+    await persistDriverState(storageConfig, {
       api_key: apiKey,
       user_id: userId,
     })
   }
 }
 
-/** Persister for degoo (tokens + auto-detected root folder id). */
+/**
+ * Persister for degoo (tokens + auto-detected root folder id).
+ *
+ * degoo 在驱动内部（init / token 刷新 / root id 探测）以同步回调上报刷新后的
+ * 状态，回调无法被驱动 await（Go 版对应 op.MustSaveDriverStorage），所以这里只负责
+ * 登记写入，由 flushPendingDriverState 在本次存储操作返回前等齐。
+ */
 function makeDegooStatePersister(
   storageConfig: any,
 ): (state: {
@@ -192,12 +236,19 @@ function makeDegooStatePersister(
   root_folder_id?: string
 }) => void {
   return (state) => {
-    void persistAdditionFields(storageConfig, {
+    persistDriverState(storageConfig, {
       access_token: state.access_token,
       refresh_token: state.refresh_token,
       root_folder_id: state.root_folder_id,
     })
   }
+}
+
+/** 某存储已登记、尚未确认完成的驱动状态写入（没有则返回 null）。 */
+function pendingDriverStateWrite(storageConfig: any): Promise<void> | null {
+  const rawId = storageConfig?.id
+  if (rawId === undefined || rawId === null || rawId === "") return null
+  return pendingDriverStateWrites.get(String(rawId)) ?? null
 }
 
 function parseAddition(storageConfig?: any): any {
@@ -442,22 +493,7 @@ export async function getDriver(
     driver = new Onedrive(
       parseAddition(storageConfig),
       async (refreshToken) => {
-        try {
-          const db = await getDb()
-          const st = (db.storages || []).find(
-            (s: any) => s.id === storageConfig?.id,
-          )
-          if (!st) return
-          const stAddition =
-            typeof st.addition === "string"
-              ? JSON.parse(st.addition || "{}")
-              : st.addition || {}
-          stAddition.refresh_token = refreshToken
-          st.addition = JSON.stringify(stAddition)
-          await saveDb(db)
-        } catch (e) {
-          console.warn("[Onedrive] failed to persist refresh token:", e)
-        }
+        await persistDriverState(storageConfig, { refresh_token: refreshToken })
       },
     )
     try {
@@ -487,22 +523,7 @@ export async function getDriver(
       // Persist the refreshed 123Pan access_token back to the storage config
       // so subsequent cold starts skip password login (avoiding overseas-IP
       // risk control in Cloudflare Workers).
-      try {
-        const db = await getDb()
-        const st = (db.storages || []).find(
-          (s: any) => s.id === storageConfig?.id,
-        )
-        if (!st) return
-        const stAddition =
-          typeof st.addition === "string"
-            ? JSON.parse(st.addition || "{}")
-            : st.addition || {}
-        stAddition.access_token = token
-        st.addition = JSON.stringify(stAddition)
-        await saveDb(db)
-      } catch (e) {
-        console.warn("[123Pan] failed to persist access_token:", e)
-      }
+      await persistDriverState(storageConfig, { access_token: token })
     })
     await driver.init?.()
   } else if (
@@ -514,23 +535,14 @@ export async function getDriver(
     driver = new BaiduDriver(addition, async (tokens) => {
       // Persist refreshed tokens (and normalized defaults) back to the
       // storage config so cold starts skip OAuth entirely.
-      try {
-        const db = await getDb()
-        const st = (db.storages || []).find(
-          (s: any) => s.id === storageConfig?.id,
-        )
-        if (!st) return
-        const stAddition =
-          typeof st.addition === "string"
-            ? JSON.parse(st.addition || "{}")
-            : st.addition || {}
-        stAddition.access_token = tokens.access_token
-        stAddition.refresh_token = tokens.refresh_token
-        st.addition = JSON.stringify(normalizeBaiduAddition(stAddition))
-        await saveDb(db)
-      } catch (e) {
-        console.warn("[baidu_netdisk] failed to persist token:", e)
-      }
+      await persistDriverState(
+        storageConfig,
+        {
+          access_token: tokens.access_token,
+          refresh_token: tokens.refresh_token,
+        },
+        normalizeBaiduAddition,
+      )
     })
     await driver.init?.()
   } else if (
@@ -541,23 +553,10 @@ export async function getDriver(
     const addition = parseAddition(storageConfig)
     driver = new Pan115Driver(addition, async (tokens) => {
       // 持久化刷新后的 access_token / refresh_token，避免冷启动重复刷新
-      try {
-        const db = await getDb()
-        const st = (db.storages || []).find(
-          (s: any) => s.id === storageConfig?.id,
-        )
-        if (!st) return
-        const stAddition =
-          typeof st.addition === "string"
-            ? JSON.parse(st.addition || "{}")
-            : st.addition || {}
-        stAddition.access_token = tokens.access_token
-        stAddition.refresh_token = tokens.refresh_token
-        st.addition = JSON.stringify(stAddition)
-        await saveDb(db)
-      } catch (e) {
-        console.warn("[115open] failed to persist token:", e)
-      }
+      await persistDriverState(storageConfig, {
+        access_token: tokens.access_token,
+        refresh_token: tokens.refresh_token,
+      })
     })
     await driver.init?.()
   } else if (
@@ -571,51 +570,21 @@ export async function getDriver(
   } else if (normDriver === "thunderexpert") {
     const addition = parseAddition(storageConfig)
     driver = new ThunderExpertDriver(addition, async (tokens) => {
-      try {
-        const db = await getDb()
-        const st = (db.storages || []).find(
-          (s: any) => s.id === storageConfig?.id,
-        )
-        if (!st) return
-        const stAddition =
-          typeof st.addition === "string"
-            ? JSON.parse(st.addition || "{}")
-            : st.addition || {}
-        if (tokens.refresh_token)
-          stAddition.refresh_token = tokens.refresh_token
-        if (tokens.captcha_token)
-          stAddition.captcha_token = tokens.captcha_token
-        if (tokens.device_id) stAddition.device_id = tokens.device_id
-        st.addition = JSON.stringify(stAddition)
-        await saveDb(db)
-      } catch (e) {
-        console.warn("[thunderexpert] failed to persist token:", e)
-      }
+      await persistDriverState(storageConfig, {
+        refresh_token: tokens.refresh_token || undefined,
+        captcha_token: tokens.captcha_token || undefined,
+        device_id: tokens.device_id || undefined,
+      })
     })
     await driver.init?.()
   } else if (normDriver === "thunder" || normDriver === "xunlei") {
     const addition = parseAddition(storageConfig)
     driver = new ThunderDriver(addition, async (tokens) => {
-      try {
-        const db = await getDb()
-        const st = (db.storages || []).find(
-          (s: any) => s.id === storageConfig?.id,
-        )
-        if (!st) return
-        const stAddition =
-          typeof st.addition === "string"
-            ? JSON.parse(st.addition || "{}")
-            : st.addition || {}
-        if (tokens.refresh_token)
-          stAddition.refresh_token = tokens.refresh_token
-        if (tokens.captcha_token)
-          stAddition.captcha_token = tokens.captcha_token
-        if (tokens.device_id) stAddition.device_id = tokens.device_id
-        st.addition = JSON.stringify(stAddition)
-        await saveDb(db)
-      } catch (e) {
-        console.warn("[thunder] failed to persist token:", e)
-      }
+      await persistDriverState(storageConfig, {
+        refresh_token: tokens.refresh_token || undefined,
+        captcha_token: tokens.captcha_token || undefined,
+        device_id: tokens.device_id || undefined,
+      })
     })
     await driver.init?.()
   } else if (
@@ -637,22 +606,7 @@ export async function getDriver(
   ) {
     const addition = parseAddition(storageConfig)
     driver = new LanzouDriver(addition, async (cookie) => {
-      try {
-        const db = await getDb()
-        const st = (db.storages || []).find(
-          (s: any) => s.id === storageConfig?.id,
-        )
-        if (!st) return
-        const stAddition =
-          typeof st.addition === "string"
-            ? JSON.parse(st.addition || "{}")
-            : st.addition || {}
-        stAddition.cookie = cookie
-        st.addition = JSON.stringify(stAddition)
-        await saveDb(db)
-      } catch (e) {
-        console.warn("[Lanzou] failed to persist cookie:", e)
-      }
+      await persistDriverState(storageConfig, { cookie })
     })
     await driver.init?.()
   } else if (
@@ -899,22 +853,7 @@ export async function getDriver(
   ) {
     const addition = parseAddition(storageConfig)
     driver = new Driver189TV(addition, async (accessToken: string) => {
-      try {
-        const db = await getDb()
-        const st = (db.storages || []).find(
-          (s: any) => s.id === storageConfig?.id,
-        )
-        if (!st) return
-        const stAddition =
-          typeof st.addition === "string"
-            ? JSON.parse(st.addition || "{}")
-            : st.addition || {}
-        stAddition.access_token = accessToken
-        st.addition = JSON.stringify(stAddition)
-        await saveDb(db)
-      } catch (e) {
-        console.warn("[189TV] failed to persist access_token:", e)
-      }
+      await persistDriverState(storageConfig, { access_token: accessToken })
     })
     await driver.init?.()
   } else if (normDriver === "baiduphoto" || normDriver === "baiduphotos") {
@@ -928,22 +867,9 @@ export async function getDriver(
     driver = new DriverHalalCloudOpen(
       addition,
       async (refreshToken: string) => {
-        try {
-          const db = await getDb()
-          const st = (db.storages || []).find(
-            (s: any) => s.id === storageConfig?.id,
-          )
-          if (!st) return
-          const stAddition =
-            typeof st.addition === "string"
-              ? JSON.parse(st.addition || "{}")
-              : st.addition || {}
-          stAddition.refresh_token = refreshToken
-          st.addition = JSON.stringify(stAddition)
-          await saveDb(db)
-        } catch (e) {
-          console.warn("[HalalCloud] failed to persist refresh_token:", e)
-        }
+        await persistDriverState(storageConfig, {
+          refresh_token: refreshToken,
+        })
       },
     )
     await driver.init?.()
@@ -961,24 +887,10 @@ export async function getDriver(
   ) {
     const addition = parseAddition(storageConfig)
     driver = new MoPanDriver(addition, async (deviceInfo, token) => {
-      try {
-        const db = await getDb()
-        const st = (db.storages || []).find(
-          (s: any) => s.id === storageConfig?.id,
-        )
-        if (!st) return
-        const stAddition =
-          typeof st.addition === "string"
-            ? JSON.parse(st.addition || "{}")
-            : st.addition || {}
-        stAddition.device_info = deviceInfo
-        const cleanToken = String(token).replace(/^Bearer\s+/i, "")
-        stAddition.token = cleanToken
-        st.addition = JSON.stringify(stAddition)
-        await saveDb(db)
-      } catch (e) {
-        console.warn("[MoPan] failed to persist tokens:", e)
-      }
+      await persistDriverState(storageConfig, {
+        device_info: deviceInfo,
+        token: String(token).replace(/^Bearer\s+/i, ""),
+      })
     })
     await driver.init?.()
   } else if (normDriver === "openlist") {
@@ -1009,22 +921,11 @@ export async function getDriver(
   ) {
     const addition = parseAddition(storageConfig)
     driver = new WeiyunDriver(addition, async (cookie) => {
-      try {
-        const db = await getDb()
-        const st = (db.storages || []).find(
-          (s: any) => s.id === storageConfig?.id,
-        )
-        if (!st) return
-        const stAddition =
-          typeof st.addition === "string"
-            ? JSON.parse(st.addition || "{}")
-            : st.addition || {}
-        stAddition.cookies = cookie
-        st.addition = JSON.stringify(normalizeWeiyunAddition(stAddition))
-        await saveDb(db)
-      } catch (e) {
-        console.warn("[WeiYun] failed to persist cookies:", e)
-      }
+      await persistDriverState(
+        storageConfig,
+        { cookies: cookie },
+        normalizeWeiyunAddition,
+      )
     })
     await driver.init?.()
   } else if (
@@ -1048,8 +949,6 @@ export async function getDriver(
 export interface StorageRequestContext {
   waitUntil?: (promise: Promise<unknown>) => void
 }
-
-const cookiePersistenceCache = new Map<string, Promise<void>>()
 
 function isCloud189Driver(driverName: string): boolean {
   const normDriver = (driverName || "").toLowerCase().replace(/[^a-z0-9]/g, "")
@@ -1077,50 +976,10 @@ export async function scheduleStoragePersistence(
   await persistence
 }
 
-async function persistStorageCookie(
-  storageConfig: any,
-  cookie: string,
-): Promise<void> {
-  const storageId = String(storageConfig?.id || "")
-  if (!storageId) return
-
-  const previous = cookiePersistenceCache.get(storageId)
-  const task = (previous || Promise.resolve())
-    .catch(() => {})
-    .then(async () => {
-      const db = await getDb()
-      const st = (db.storages || []).find(
-        (candidate: any) => String(candidate.id) === storageId,
-      )
-      if (!st) return
-
-      const stAddition =
-        typeof st.addition === "string"
-          ? JSON.parse(st.addition || "{}")
-          : st.addition || {}
-      stAddition.cookie = cookie
-      st.addition = JSON.stringify(stAddition)
-      if (String(storageConfig?.id) === storageId) {
-        storageConfig.addition = st.addition
-      }
-      await saveDb(db)
-    })
-
-  cookiePersistenceCache.set(storageId, task)
-  try {
-    await task
-  } finally {
-    if (cookiePersistenceCache.get(storageId) === task) {
-      cookiePersistenceCache.delete(storageId)
-    }
-  }
-}
-
 /**
- * One-shot flush of driver state that was refreshed during a request
- * (e.g. 189Cloud Set-Cookie). The driver keeps the live cookie in memory;
- * here it is persisted outside the request's critical path when a
- * `waitUntil` execution context is available.
+ * One-shot flush of driver state refreshed during a request: 189Cloud 的
+ * Set-Cookie 只留在驱动内存里，其它驱动通过 persistDriverState 登记。
+ * 有 `waitUntil` 执行上下文时交给它保活，否则当场等待落盘完成。
  */
 export async function flushPendingDriverState(
   driverName: string,
@@ -1128,20 +987,34 @@ export async function flushPendingDriverState(
   driver: StorageDriver,
   requestContext?: StorageRequestContext,
 ): Promise<void> {
-  if (!isCloud189Driver(driverName)) return
+  const writes = new Set<Promise<void>>()
 
-  const consumePendingCookie = (
-    driver as StorageDriver & {
-      consumePendingCookie?: () => string | null
-    }
-  ).consumePendingCookie
-  const cookie = consumePendingCookie?.call(driver)
-  if (!cookie) return
+  if (isCloud189Driver(driverName)) {
+    const consumePendingCookie = (
+      driver as StorageDriver & {
+        consumePendingCookie?: () => string | null
+      }
+    ).consumePendingCookie
+    const cookie = consumePendingCookie?.call(driver)
+    if (cookie) writes.add(persistDriverState(storageConfig, { cookie }))
+  }
 
-  const persistence = persistStorageCookie(storageConfig, cookie).catch((e) => {
-    console.warn("[189Cloud] failed to persist cookie:", e)
-  })
-  await scheduleStoragePersistence(requestContext?.waitUntil, persistence)
+  const pending = pendingDriverStateWrite(storageConfig)
+  if (pending) writes.add(pending)
+
+  for (const write of writes) {
+    await scheduleStoragePersistence(requestContext?.waitUntil, write)
+  }
+
+  // 已确认落盘完成才回收登记项：交给 waitUntil 时写入还在飞，登记项留着，
+  // 让下一次 flush 还能等到它。期间若又登记了新的（挂在本条后面）就保留新的。
+  if (
+    !requestContext?.waitUntil &&
+    pending &&
+    pendingDriverStateWrite(storageConfig) === pending
+  ) {
+    pendingDriverStateWrites.delete(String(storageConfig?.id ?? ""))
+  }
 }
 
 export async function listItems(
@@ -1461,11 +1334,19 @@ export async function otherOperation(
       `driver '${resolved.storage.driver}' does not support other method '${method}'`,
     )
   }
-  return other.call(driver, method, {
-    ...params,
-    path: virtualPath,
-    physicalPath: resolved.physical,
-  })
+  try {
+    return await other.call(driver, method, {
+      ...params,
+      path: virtualPath,
+      physicalPath: resolved.physical,
+    })
+  } finally {
+    await flushPendingDriverState(
+      resolved.storage!.driver,
+      resolved.storage,
+      driver,
+    )
+  }
 }
 
 function joinVirtualPath(dir: string, name: string): string {

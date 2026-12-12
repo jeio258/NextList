@@ -1,4 +1,3 @@
-import Handlebars from "handlebars"
 
 export const firstUpperCase = (str: string) => {
   if (!str || str.length === 0) {
@@ -165,16 +164,33 @@ Handlebars.registerHelper("not", (v: boolean) => {
   return !v
 })
 
-Handlebars.registerHelper("filename", (path: string) => {
-  return path.indexOf("/") === -1 ? path : path.slice(path.lastIndexOf("/") + 1)
-})
+// handlebars 体积较大（gzip ~50 KB）且只有分享模板渲染用到，改为按需加载：
+// 顶层 import 会让每个引用 str.ts 的模块（含首屏）都把它带进 eager 图。
+type HandlebarsModule = typeof import("handlebars")
 
-export const matchTemplate = (
+let handlebarsPromise: Promise<HandlebarsModule> | null = null
+
+async function loadHandlebars(): Promise<HandlebarsModule> {
+  if (!handlebarsPromise) {
+    handlebarsPromise = import("handlebars").then((mod) => {
+      const hb = (mod.default ?? mod) as HandlebarsModule
+      hb.registerHelper("filename", (path: string) => {
+        return path.indexOf("/") === -1
+          ? path
+          : path.slice(path.lastIndexOf("/") + 1)
+      })
+      return hb
+    })
+  }
+  return handlebarsPromise
+}
+
+export const matchTemplate = async (
   templateStr: string,
   data: { [key: string]: any },
-) => {
-  const template = Handlebars.compile(templateStr)
-  return template(data)
+): Promise<string> => {
+  const Handlebars = await loadHandlebars()
+  return Handlebars.compile(templateStr)(data)
 }
 
 export const validateFilename = (
